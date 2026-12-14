@@ -1,5 +1,9 @@
 # Lumina
 
+<p align="center">
+  <img src="app/src/main/res/drawable/lumina_brand.jpg" alt="Lumina logo" width="280" />
+</p>
+
 Lumina is a native Android gallery for browsing, organizing, and editing photos and videos stored on your device. It was built for the Motorola Edge 60 Pro and works offline. The project uses Kotlin, Jetpack Compose, Material 3, Coil, and AndroidX Media3.
 
 | Project detail | Value |
