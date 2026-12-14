@@ -1,0 +1,180 @@
+package com.lumina.gallery
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.net.Uri
+import android.provider.MediaStore.MediaColumns
+import androidx.activity.compose.setContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class LuminaUiTest {
+    @get:Rule val ui=createAndroidComposeRule<MainActivity>()
+    private val instrumentation=InstrumentationRegistry.getInstrumentation()
+    private val context=instrumentation.targetContext
+    private val created=mutableListOf<Uri>()
+    @Before fun keepAwake() { ui.activityRule.scenario.onActivity { it.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) } }
+    @After fun cleanup() {
+        created.forEach { context.contentResolver.delete(it,null,null) }
+        // The host revokes the selected-media test grant after the runner exits.
+        // Revocation kills the app process, so doing it here would kill the test runner too.
+        (context.applicationContext as LuminaApplication).preferences.edit().putString("theme","System").apply()
+    }
+    @Test fun deniedAccessHasOnboardingAndUsableSettings() {
+        assertEquals(PackageManager.PERMISSION_DENIED,context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES))
+        ui.onNodeWithText("Choose media access").assertExists()
+        screenshot("onboarding")
+        ui.onNodeWithText("More").performClick()
+        ui.onNodeWithText("Private vault").assertExists()
+        ui.onNodeWithText("Appearance").performScrollTo().performClick()
+        ui.onNodeWithText("Dark").performClick()
+        ui.onNodeWithText("Appearance").assertExists()
+    }
+    @Test fun selectedOnlyShowsDisposableMediaAndOpensTheViewer() {
+        // Never grant broad access on the owner's phone. The app can see its own synthetic fixtures.
+        assertEquals(PackageManager.PERMISSION_DENIED,context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES))
+        assertEquals(PackageManager.PERMISSION_DENIED,context.checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO))
+        runBlocking {
+            val colors=listOf(Color.rgb(88,66,143),Color.rgb(224,148,119),Color.rgb(50,110,110),Color.rgb(99,130,180),Color.rgb(142,107,147),Color.rgb(180,140,77))
+            colors.forEachIndexed { index,color ->
+                val bitmap=Bitmap.createBitmap(600,600,Bitmap.Config.ARGB_8888)
+                Canvas(bitmap).apply {
+                    drawPaint(Paint().apply { shader=LinearGradient(0f,0f,600f,600f,color,Color.rgb(26,31,45),Shader.TileMode.CLAMP) })
+                    drawCircle(400f,170f,85f,Paint().apply { this.color=Color.argb(170,255,216,169) })
+                    drawPath(android.graphics.Path().apply { moveTo(0f,500f); lineTo(210f,220f); lineTo(420f,520f); lineTo(600f,320f); lineTo(600f,600f); lineTo(0f,600f); close() },Paint().apply { this.color=Color.argb(170,30,39,57) })
+                }
+                created+=MediaOperations.publish(context,false,"Lumina_scene_${index}_${UUID.randomUUID()}.jpg","image/jpeg") { bitmap.compress(Bitmap.CompressFormat.JPEG,92,it) }; bitmap.recycle()
+            }
+        }
+        instrumentation.uiAutomation.grantRuntimePermission(context.packageName,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        ui.activityRule.scenario.recreate()
+        ui.waitUntil(20_000) { ui.onAllNodesWithText("Your moments.").fetchSemanticsNodes().isNotEmpty() }
+        ui.waitUntil(20_000) { ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).fetchSemanticsNodes().size==6 }
+        ui.waitForIdle(); screenshot("gallery")
+        ui.onNodeWithText("Albums").performClick(); ui.onNodeWithText("Favorites").assertExists(); screenshot("albums")
+        ui.onNodeWithText("Photos").performClick()
+        ui.onNodeWithContentDescription("Refresh library").performClick()
+        ui.waitUntil(15_000) { ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).onFirst().performClick()
+        ui.onNodeWithContentDescription("Details").performClick(); ui.onNodeWithText("Media details").assertExists()
+        ui.onNodeWithText("Done").performClick()
+        ui.onNodeWithContentDescription("Close viewer").performClick()
+
+        val older = "Lumina_older_${UUID.randomUUID()}.jpg"
+        val newer = "Lumina_newer_${UUID.randomUUID()}.jpg"
+        publishDatedPhoto(older, "Pictures/Screenshots", System.currentTimeMillis() - 86_400_000)
+        ui.onNodeWithText("Videos").performClick()
+        ui.onNodeWithText("Albums").performClick()
+        ui.onNodeWithText("Screenshots").performScrollTo().performClick()
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(older).fetchSemanticsNodes().isNotEmpty() }
+
+        // Publishing while the album is open must refresh it through MediaStore notifications.
+        publishDatedPhoto(newer, "DCIM/Screenshots", System.currentTimeMillis())
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(newer).fetchSemanticsNodes().isNotEmpty() }
+        val newestPosition = ui.onNodeWithContentDescription(newer).fetchSemanticsNode().boundsInRoot
+        val olderPosition = ui.onNodeWithContentDescription(older).fetchSemanticsNode().boundsInRoot
+        assertTrue("Newest screenshot should come first", newestPosition.top < olderPosition.top ||
+            (newestPosition.top == olderPosition.top && newestPosition.left < olderPosition.left))
+        ui.onNodeWithContentDescription("Back").performClick()
+        ui.onNode(hasText("Albums") and isSelected()).assertExists()
+
+        val cameraPhoto = "Lumina_camera_${UUID.randomUUID()}.jpg"
+        publishDatedPhoto(cameraPhoto, "DCIM/Camera", System.currentTimeMillis())
+        val cameraCard = ui.onNodeWithText("Camera")
+        val videosCard = ui.onNodeWithText("Videos")
+        assertTrue(cameraCard.fetchSemanticsNode().boundsInRoot.top < videosCard.fetchSemanticsNode().boundsInRoot.top)
+        cameraCard.performClick()
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(cameraPhoto).assertIsDisplayed()
+        ui.onNodeWithContentDescription(newer).assertDoesNotExist()
+    }
+
+    private fun publishDatedPhoto(name: String, folder: String, capturedAt: Long) {
+        val resolver = context.contentResolver
+        val values = android.content.ContentValues().apply {
+            put(MediaColumns.DISPLAY_NAME, name)
+            put(MediaColumns.MIME_TYPE, "image/jpeg")
+            put(MediaColumns.RELATIVE_PATH, folder)
+            put(MediaColumns.DATE_TAKEN, capturedAt)
+            put(MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+        created += uri
+        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        try {
+            resolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+            // MediaStore may recalculate DATE_TAKEN when publishing a pending JPEG.
+            resolver.openFileDescriptor(uri, "rw")!!.use { descriptor ->
+                val format = java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.ROOT)
+                format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                val exif = androidx.exifinterface.media.ExifInterface(descriptor.fileDescriptor)
+                exif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_DATETIME_ORIGINAL, format.format(java.util.Date(capturedAt)))
+                exif.setAttribute(androidx.exifinterface.media.ExifInterface.TAG_OFFSET_TIME_ORIGINAL, "+00:00")
+                exif.saveAttributes()
+            }
+            resolver.update(uri, android.content.ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }, null, null)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+    @Test fun timelineArrowsAndDragNavigateAcrossMonths() {
+        val dates = listOf("2026-04-12T12:00:00Z", "2026-03-12T12:00:00Z", "2026-02-12T12:00:00Z")
+        val media = dates.flatMapIndexed { month, date ->
+            List(30) { index ->
+                Media("$month-$index", Uri.EMPTY, "Item $month-$index", "image/jpeg", java.time.Instant.parse(date).toEpochMilli())
+            }
+        }
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { LuminaTheme { MediaGrid(media, emptySet(), emptySet(), dated = true, onClick = {}, onSelect = {}) } }
+        }
+        val down = ui.onNodeWithContentDescription("Scroll down")
+        val up = ui.onNodeWithContentDescription("Scroll up")
+        down.assertIsEnabled().performClick()
+        ui.onNodeWithText(media[30].day).assertIsDisplayed()
+        up.performClick()
+        ui.onNodeWithText(media.first().day).assertIsDisplayed()
+        val rootHeight = ui.onRoot().fetchSemanticsNode().size.height
+        down.performTouchInput { swipe(center, Offset(center.x, center.y + rootHeight * .8f)) }
+        val lastMonth = timelineMonths(media.groupBy { it.day }.values).last().label
+        ui.onNode(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, lastMonth))
+            .assertExists()
+    }
+    @Test fun videoGridShowsAFrameFromAMediaStoreUri() {
+        val name = "Lumina_thumbnail_test_${UUID.randomUUID()}.mp4"
+        val video = runBlocking {
+            val uri = MediaOperations.publish(context, true, name, "video/mp4") { output ->
+                instrumentation.context.assets.open("test-video.mp4").use { it.copyTo(output) }
+            }
+            created += uri
+            MediaRepository(context).external(uri).copy(duration = 2000)
+        }
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LuminaTheme { MediaGrid(listOf(video), emptySet(), emptySet(), dated = true, onClick = {}, onSelect = {}) }
+            }
+        }
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(name, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription(name, useUnmergedTree = true).assertIsDisplayed()
+        ui.onNodeWithContentDescription("Preview unavailable", useUnmergedTree = true).assertDoesNotExist()
+    }
+    private fun screenshot(name: String) {
+        val directory=context.getExternalFilesDir("test-evidence")!!.apply { mkdirs() }
+        ui.onRoot().captureToImage().asAndroidBitmap().let { bitmap -> directory.resolve("$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) } }
+    }
+}

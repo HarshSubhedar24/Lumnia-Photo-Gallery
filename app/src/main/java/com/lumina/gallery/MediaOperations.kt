@@ -1,0 +1,165 @@
+package com.lumina.gallery
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.ImageDecoder
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class PhotoEdit(val angle: Float = 0f, val crop: Float = 1f, val enhance: Boolean = false, val quality: Int = 92, val maxEdge: Int = 4096)
+
+object MediaOperations {
+    suspend fun copyVerified(input: () -> InputStream, output: () -> OutputStream, verify: () -> InputStream,
+                             progress: (Long) -> Unit = {}): Long = withContext(Dispatchers.IO) {
+        val digest=MessageDigest.getInstance("SHA-256"); var count=0L
+        input().use { source -> output().use { target ->
+            val buffer=ByteArray(128*1024)
+            while(true) { currentCoroutineContext().ensureActive(); val n=source.read(buffer); if(n<0) break
+                target.write(buffer,0,n); digest.update(buffer,0,n); count+=n; progress(count)
+            }
+            target.flush()
+        } }
+        val actual=MessageDigest.getInstance("SHA-256")
+        verify().use { source -> val buffer=ByteArray(128*1024); while(true) { currentCoroutineContext().ensureActive(); val n=source.read(buffer); if(n<0) break; actual.update(buffer,0,n) } }
+        check(MessageDigest.isEqual(digest.digest(), actual.digest())) { "Copy verification failed; source kept" }
+        count
+    }
+    suspend fun copyToTree(context: Context, media: Media, tree: Uri, skipExisting: Boolean, progress: (Long)->Unit): Uri? = withContext(Dispatchers.IO) {
+        val r=context.contentResolver
+        val parent=DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val children=DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        val names=buildSet { r.query(children,arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME),null,null,null)?.use { while(it.moveToNext()) add(it.getString(0)) } }
+        if(skipExisting && media.name in names) return@withContext null
+        val name=uniqueName(media.name,names)
+        val target=DocumentsContract.createDocument(r,parent,media.mime,name) ?: error("Folder did not accept the file")
+        try {
+            copyVerified({ r.openInputStream(media.uri) ?: error("Source unavailable") },
+                { r.openOutputStream(target,"w") ?: error("Destination unavailable") },
+                { r.openInputStream(target) ?: error("Cannot verify destination") },progress)
+            target
+        } catch(e: Exception) { runCatching { DocumentsContract.deleteDocument(r,target) }; throw e }
+    }
+    fun uniqueName(name: String, existing: Set<String>): String {
+        if(name !in existing) return name
+        val dot=name.lastIndexOf('.'); val base=if(dot>0) name.take(dot) else name; val ext=if(dot>0) name.substring(dot) else ""
+        var i=1; while("$base ($i)$ext" in existing) i++
+        return "$base ($i)$ext"
+    }
+    suspend fun decode(context: Context, uri: Uri, edge: Int): Bitmap = withContext(Dispatchers.IO) {
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver,uri)) { decoder,info,_ ->
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            val scale=(edge.toFloat()/maxOf(info.size.width,info.size.height)).coerceAtMost(1f)
+            decoder.setTargetSize((info.size.width*scale).toInt().coerceAtLeast(1),(info.size.height*scale).toInt().coerceAtLeast(1))
+        }
+    }
+    fun render(bitmap: Bitmap, edit: PhotoEdit): Bitmap {
+        val w=(bitmap.width*edit.crop).toInt().coerceAtLeast(1); val h=(bitmap.height*edit.crop).toInt().coerceAtLeast(1)
+        val radians=Math.toRadians(edit.angle.toDouble())
+        val rawW=kotlin.math.abs(w*kotlin.math.cos(radians))+kotlin.math.abs(h*kotlin.math.sin(radians))
+        val rawH=kotlin.math.abs(h*kotlin.math.cos(radians))+kotlin.math.abs(w*kotlin.math.sin(radians))
+        val scale=minOf(1.0,edit.maxEdge/maxOf(rawW,rawH)).toFloat()
+        val output=Bitmap.createBitmap(kotlin.math.round(rawW*scale).toInt().coerceAtLeast(1),kotlin.math.round(rawH*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+        val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        if(edit.enhance) {
+            val matrix=ColorMatrix().apply { setSaturation(1.12f) }
+            matrix.postConcat(ColorMatrix(floatArrayOf(1.06f,0f,0f,0f,3f, 0f,1.06f,0f,0f,3f, 0f,0f,1.06f,0f,3f, 0f,0f,0f,1f,0f)))
+            paint.colorFilter=ColorMatrixColorFilter(matrix)
+        }
+        Canvas(output).apply {
+            drawColor(android.graphics.Color.BLACK)
+            translate(output.width/2f,output.height/2f); scale(scale,scale); rotate(edit.angle)
+            val left=(bitmap.width-w)/2; val top=(bitmap.height-h)/2
+            drawBitmap(bitmap,android.graphics.Rect(left,top,left+w,top+h),android.graphics.RectF(-w/2f,-h/2f,w/2f,h/2f),paint)
+        }
+        return output
+    }
+    suspend fun savePhoto(context: Context, media: Media, edit: PhotoEdit): Uri = withContext(Dispatchers.IO) {
+        val source=decode(context,media.uri,edit.maxEdge)
+        val output=render(source,edit)
+        try { publish(context,false,"Lumina_${System.currentTimeMillis()}.jpg","image/jpeg") { target ->
+            check(output.compress(Bitmap.CompressFormat.JPEG,edit.quality,target)) { "Image encoding failed" }
+        }.also { (context.applicationContext as LuminaApplication).database.edit(media.key,it.toString(),"photo export") } }
+        finally { output.recycle(); source.recycle() }
+    }
+    suspend fun publish(context: Context, video: Boolean, name: String, mime: String, write: suspend (OutputStream)->Unit): Uri = withContext(Dispatchers.IO) {
+        val resolver=context.contentResolver
+        val collection=if(video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri=resolver.insert(collection,ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME,name); put(MediaStore.MediaColumns.MIME_TYPE,mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH,if(video) "Movies/Lumina" else "Pictures/Lumina")
+            put(MediaStore.MediaColumns.IS_PENDING,1)
+        }) ?: error("Unable to create export; check storage")
+        try {
+            resolver.openOutputStream(uri,"w")!!.use { write(it); it.flush() }
+            currentCoroutineContext().ensureActive()
+            resolver.openFileDescriptor(uri,"r")!!.use { check(it.statSize>0) { "Export was empty" } }
+            if(video) {
+                android.media.MediaMetadataRetriever().use { metadata ->
+                    metadata.setDataSource(context,uri)
+                    check((metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0)>0) { "Exported video could not be verified" }
+                }
+            } else if(mime=="image/jpeg") {
+                val bounds=android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds=true }
+                resolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it,null,bounds) }
+                check(bounds.outWidth>0 && bounds.outHeight>0) { "Exported image could not be verified" }
+            }
+            check(resolver.update(uri,ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING,0) },null,null)==1)
+            uri
+        } catch(e: Exception) { resolver.delete(uri,null,null); throw e }
+    }
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    suspend fun trim(context: Context, media: Media, start: Long, end: Long, progress: (Int)->Unit = {}): Uri {
+        require(start>=0 && end>start && end<=media.duration) { "Choose a valid trim range" }
+        val temp=context.cacheDir.resolve("exports").apply { mkdirs() }.resolve("${UUID.randomUUID()}.mp4")
+        try {
+            withContext(Dispatchers.Main) { suspendCancellableCoroutine<Unit> { continuation ->
+                val handler=android.os.Handler(android.os.Looper.getMainLooper())
+                var ticker: Runnable? = null
+                val transformer=Transformer.Builder(context).setVideoMimeType(MimeTypes.VIDEO_H264).setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .addListener(object: Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) { ticker?.let(handler::removeCallbacks); if(continuation.isActive) continuation.resume(Unit) }
+                        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) { ticker?.let(handler::removeCallbacks); if(continuation.isActive) continuation.resumeWithException(exportException) }
+                    }).build()
+                val item=MediaItem.Builder().setUri(media.uri).setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(start).setEndPositionMs(end).build()).build()
+                try {
+                    transformer.start(EditedMediaItem.Builder(item).build(),temp.absolutePath)
+                    ticker=object: Runnable { override fun run() {
+                        if(!continuation.isActive) return
+                        val holder=androidx.media3.transformer.ProgressHolder()
+                        if(transformer.getProgress(holder)==Transformer.PROGRESS_STATE_AVAILABLE) progress(holder.progress)
+                        handler.postDelayed(this,300)
+                    } }; handler.post(ticker!!)
+                } catch(e: Exception) { if(continuation.isActive) continuation.resumeWithException(e) }
+                continuation.invokeOnCancellation { handler.post { ticker?.let(handler::removeCallbacks); transformer.cancel() } }
+            } }
+            return publish(context,true,"Lumina_${System.currentTimeMillis()}.mp4","video/mp4") { out -> temp.inputStream().use { input ->
+                val buffer=ByteArray(128*1024); while(true) { currentCoroutineContext().ensureActive(); val n=input.read(buffer); if(n<0) break; out.write(buffer,0,n) }
+            } }.also { (context.applicationContext as LuminaApplication).database.edit(media.key,it.toString(),"video trim") }
+        } finally { withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO) { temp.delete() } }
+    }
+}
