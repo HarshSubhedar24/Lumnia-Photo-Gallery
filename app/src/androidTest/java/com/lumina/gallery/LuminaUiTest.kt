@@ -42,7 +42,11 @@ class LuminaUiTest {
         screenshot("onboarding")
         ui.onNodeWithText("More").performClick()
         ui.onNodeWithText("Private vault").assertExists()
-        ui.onNodeWithText("Appearance").performScrollTo().performClick()
+        val settings = ui.onNode(hasScrollToIndexAction())
+        settings.performScrollToNode(hasText("Media management"))
+        ui.onNodeWithText("Media management").assertIsDisplayed()
+        settings.performScrollToNode(hasText("Appearance"))
+        ui.onNodeWithText("Appearance").performClick()
         ui.onNodeWithText("Dark").performClick()
         ui.onNodeWithText("Appearance").assertExists()
     }
@@ -165,6 +169,34 @@ class LuminaUiTest {
             edited.recycle()
         }
         assertArrayEquals(original, context.contentResolver.openInputStream(cameraUri)!!.use { it.readBytes() })
+
+        // Exercise the real MediaStore dialog with a test-owned photo and selected-only access.
+        assertFalse(android.provider.MediaStore.canManageMedia(context))
+        ui.onNodeWithContentDescription(cameraPhoto).performTouchInput { longClick() }
+        val trashShortcut = ui.onNodeWithContentDescription("Move selected items to Trash")
+        val selectionMenu = ui.onNodeWithContentDescription("Selected media actions")
+        assertTrue(trashShortcut.fetchSemanticsNode().boundsInRoot.right <= selectionMenu.fetchSemanticsNode().boundsInRoot.left)
+        trashShortcut.performClick()
+        clickSystemConfirmation("Deny")
+        ui.onNodeWithText("1 selected").assertExists()
+        assertTrue(runBlocking { MediaRepository(context).load().any { it.name == cameraPhoto } })
+        trashShortcut.performClick()
+        clickSystemConfirmation("Allow")
+        ui.waitUntil(15_000) { runBlocking { MediaRepository(context).load(true).any { it.name == cameraPhoto } } }
+        ui.onNodeWithContentDescription(cameraPhoto).assertDoesNotExist()
+    }
+
+    private fun clickSystemConfirmation(label: String) {
+        val automation = instrumentation.uiAutomation
+        ui.waitUntil(10_000) {
+            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText(label)?.any {
+                it.text?.toString()?.equals(label, ignoreCase = true) == true && it.isClickable
+            } == true
+        }
+        val button = automation.rootInActiveWindow!!.findAccessibilityNodeInfosByText(label).first {
+            it.text?.toString()?.equals(label, ignoreCase = true) == true && it.isClickable
+        }
+        assertTrue(button.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK))
     }
 
     private fun publishDatedPhoto(name: String, folder: String, capturedAt: Long): Uri {
@@ -218,7 +250,7 @@ class LuminaUiTest {
         ui.onNode(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, lastMonth))
             .assertExists()
     }
-    @Test fun videoGridShowsAFrameFromAMediaStoreUri() {
+    @Test fun videoPreviewKeepsMediaActionsInTheOverflowMenu() {
         val name = "Lumina_thumbnail_test_${UUID.randomUUID()}.mp4"
         val video = runBlocking {
             val uri = MediaOperations.publish(context, true, name, "video/mp4") { output ->
@@ -227,14 +259,42 @@ class LuminaUiTest {
             created += uri
             MediaRepository(context).external(uri).copy(duration = 2000)
         }
+        val opened = androidx.compose.runtime.mutableStateOf(false)
+        var chosenAction: String? = null
         ui.activityRule.scenario.onActivity { activity ->
             activity.setContent {
-                LuminaTheme { MediaGrid(listOf(video), emptySet(), emptySet(), dated = true, onClick = {}, onSelect = {}) }
+                LuminaTheme {
+                    MediaGrid(listOf(video), emptySet(), emptySet(), dated = true, onClick = { opened.value = true }, onSelect = {})
+                    if (opened.value) ViewerScreen(listOf(video), video, emptySet(), onClose = { opened.value = false }) { action, _ ->
+                        chosenAction = action
+                    }
+                }
             }
         }
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(name, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(name, useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithContentDescription("Preview unavailable", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithContentDescription(name).performClick()
+        listOf("Favorite", "Edit", "Share", "Details", "Trash").forEach { label ->
+            ui.onNodeWithContentDescription(label).assertDoesNotExist()
+        }
+        val menuButton = ui.onNodeWithContentDescription("Media options")
+        val anchor = menuButton.fetchSemanticsNode()
+        val anchorPosition = anchor.layoutInfo.coordinates.localToScreen(Offset.Zero)
+        val anchorBottom = anchorPosition.y + anchor.size.height
+        menuButton.performClick()
+        val firstOption = ui.onNodeWithText("Favorite").fetchSemanticsNode()
+        val optionPosition = firstOption.layoutInfo.coordinates.localToScreen(Offset.Zero)
+        assertTrue("The menu should open below its button", optionPosition.y >= anchorBottom - 1f)
+        assertTrue("The menu should open on the button side of the screen", optionPosition.x > anchorPosition.x / 2f)
+        listOf("Favorite", "Trim video", "Share", "Details", "Move to Trash").forEach { label ->
+            ui.onNodeWithText(label).assertIsDisplayed()
+        }
+        listOf("Add to album", "Edit tags", "Hide this folder").forEach { label ->
+            ui.onNodeWithText(label).assertDoesNotExist()
+        }
+        ui.onNodeWithText("Trim video").performClick()
+        ui.runOnIdle { assertEquals("edit", chosenAction) }
     }
     private fun screenshot(name: String) {
         val directory=context.getExternalFilesDir("test-evidence")!!.apply { mkdirs() }

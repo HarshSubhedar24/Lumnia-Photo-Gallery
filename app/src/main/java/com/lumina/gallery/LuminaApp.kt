@@ -99,15 +99,28 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
 
     val permissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionEpoch++; vm.refresh() }
     val requestAccess={ permissionLauncher.launch(mediaPermissions) }
+    val managementSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { permissionEpoch++ }
+    val canManageMedia = remember(permissionEpoch) { MediaStore.canManageMedia(activity) }
+    val openManagementSettings = {
+        try {
+            managementSettings.launch(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.fromParts("package", activity.packageName, null)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            vm.notice("This device doesn't expose media management settings. Android will confirm shared-file changes.")
+        }
+    }
     val openFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) scope.launch { try { viewer=MediaRepository(activity).external(uri) } catch(e: Exception) { vm.notice(e.message ?: "Unable to open file") } }
     }
     var systemResult by remember { mutableStateOf<((Boolean)->Unit)?>(null) }
     val systemLauncher=rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-        val callback=systemResult; systemResult=null; callback?.invoke(result.resultCode==Activity.RESULT_OK)
-        selected=emptySet(); viewer=null; vm.refresh()
+        val callback = systemResult
+        systemResult = null
+        val approved = result.resultCode == Activity.RESULT_OK
+        if (approved) { selected = emptySet(); viewer = null; vm.refresh() }
+        callback?.invoke(approved)
     }
     fun systemRequest(action: String, items: List<Media>) {
+        if (items.isEmpty() || systemResult != null) return
         // Consent requests are intentionally bounded; Android limits collection size.
         val batches=items.chunked(100).toMutableList()
         fun next() {
@@ -126,6 +139,13 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         }
         next()
     }
+    fun requestMediaChange(action: String, items: List<Media>, confirmation: String = action) {
+        if (items.any { it.vault } || MediaStore.canManageMedia(activity)) {
+            pendingAction = confirmation to items
+        } else {
+            systemRequest(action, items)
+        }
+    }
     val treeLauncher=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
         if(tree!=null) {
             val sources=copySources; val move=moveAfterCopy
@@ -135,7 +155,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     val result=MediaOperations.copyToTree(activity,media,tree,skipDuplicates) { bytes -> scope.launch { progress="${index+1}/${sources.size} · ${sizeLabel(bytes)}" } }
                     if(result!=null) copied+=media
                 }
-                if(move && copied.isNotEmpty()) pendingAction="moveDelete" to copied
+                if(move && copied.isNotEmpty()) requestMediaChange("delete", copied, "moveDelete")
                 else vm.notice("${copied.size} verified copies saved")
             }
         }
@@ -200,7 +220,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         when(name) {
             "favorite" -> vm.mutate { favorite(items.map { it.key }, !items.all { it.key in state.favorites }) }
             "share" -> share(items)
-            "trash","delete","restore" -> pendingAction=name to items
+            "trash","delete","restore" -> requestMediaChange(name, items)
             "info" -> details=items.first()
             "edit" -> { editor=items.first(); viewer=null }
             "tag" -> tagItem=items.first()
@@ -266,6 +286,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         },actions={
             if(selected.isNotEmpty()) {
                 ActionIcon(Icons.Rounded.SelectAll,"Select all") { selected=visible.map { it.key }.toSet() }
+                if (page != "Trash" && page != "Vault") {
+                    ActionIcon(Icons.Rounded.DeleteOutline, "Move selected items to Trash", enabled = chosen.isNotEmpty()) {
+                        action("trash", chosen)
+                    }
+                }
                 SelectionMenu(page,activeAlbum!=null) { name -> if(name=="removeAlbum" && activeAlbum!=null) { vm.mutate { membership(activeAlbum.id,selected,false) }; selected=emptySet() } else action(name,chosen) }
             } else {
                 if(page=="Albums" && folder==null && albumId==null) ActionIcon(Icons.Rounded.Add,"Create album") { createAlbum=true }
@@ -290,6 +315,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         Box(Modifier.fillMaxSize().padding(padding)) {
             when {
                 page=="More" -> SettingsScreen(state,hasAccess,fullAccess,onRequestAccess=requestAccess,
+                    canManageMedia=canManageMedia, onMediaManagement=openManagementSettings,
                     onTrash={ navigate("Trash") },onVault=::unlockVault,onHidden={ path -> vm.mutate { hide(path,false) } },
                     columns=columns,onColumns={ columns=it; app.preferences.edit().putInt("columns",it).apply() },
                     onNotice=vm::notice,onAppLock={ enabled ->
@@ -345,7 +371,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             vm.notice("New copy saved to ${if(media.video) "Movies" else "Pictures"}/Lumina. Original preserved.")
         }
     }) }
-    details?.let { media -> DetailsDialog(media,state.tags[media.key].orEmpty(),onDismiss={ details=null },onTag={ details=null; tagItem=media },onRestore=if(page=="Trash") {{ details=null; pendingAction="restore" to listOf(media) }} else null) }
+    details?.let { media -> DetailsDialog(media,state.tags[media.key].orEmpty(),onDismiss={ details=null },onTag={ details=null; tagItem=media },onRestore=if(page=="Trash") {{ details=null; requestMediaChange("restore", listOf(media)) }} else null) }
     if(showFilter) FilterDialog(order,kind,startDate,endDate,onDismiss={ showFilter=false }) { newOrder,newKind,start,end -> order=newOrder; kind=newKind; startDate=start; endDate=end; showFilter=false }
     if(createAlbum) TextInputDialog("New virtual album","Album name","",onDismiss={ createAlbum=false }) { name -> val keys=selected; vm.mutate { val id=createAlbum(name); if(keys.isNotEmpty()) membership(id,keys,true) }; selected=emptySet(); createAlbum=false }
     renameAlbum?.let { album -> TextInputDialog("Rename album","Album name",album.name,onDismiss={ renameAlbum=null }) { name -> vm.mutate { renameAlbum(album.id,name) }; renameAlbum=null } }
@@ -360,10 +386,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             "trash" -> "Move ${items.size} items to Android's recoverable trash?"
             "delete" -> "Permanently delete ${items.size} files? This cannot be undone."
             "restore" -> "Restore ${items.size} items from Android's trash?"
-            "moveDelete" -> "Verified destination copies are saved. Ask Android to permanently remove ${items.size} source files to finish the move? Cancel keeps both copies."
+            "moveDelete" -> "Verified destination copies are saved. Permanently remove ${items.size} source files to finish the move? Cancel keeps both copies."
             "vaultRemove" -> "Encrypted copies were verified. Move ${items.size} public originals to Android's trash? They remain recoverable there until Android's expiry."
             "vault" -> "Import ${items.size} encrypted copies? Uninstalling Lumina, resetting your device lock, or losing its Keystore key can make unexported vault files irrecoverable. There is no cloud backup. Originals stay until you approve removal separately."
-            "copy","move" -> "Choose a destination folder. Copies are verified with SHA-256. Duplicate names are renamed automatically unless Skip is selected. ${if(name=="move") "Removing originals requires a separate Android confirmation." else ""}"
+            "copy","move" -> "Choose a destination folder. Copies are verified with SHA-256. Duplicate names are renamed automatically unless Skip is selected. ${if(name=="move") "You’ll confirm removal of the originals after copying." else ""}"
             "hide" -> "Hide this folder from Lumina? This is a display preference and does not encrypt files. Other apps can still see them."
             "deleteAlbum" -> "Delete this virtual album? Its photos and videos remain on your device."
             else -> "Continue?"

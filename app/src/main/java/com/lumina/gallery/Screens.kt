@@ -79,7 +79,7 @@ import java.util.Locale
 }
 @Composable fun SectionLabel(text: String) { Text(text,Modifier.padding(top=14.dp,bottom=2.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) }
 
-@Composable fun SettingsScreen(state: LibraryState,hasAccess: Boolean,fullAccess: Boolean,onRequestAccess: ()->Unit,onTrash: ()->Unit,onVault: ()->Unit,onHidden: (String)->Unit,columns: Int,onColumns: (Int)->Unit,onNotice: (String?)->Unit,onAppLock: (Boolean)->Unit) {
+@Composable fun SettingsScreen(state: LibraryState,hasAccess: Boolean,fullAccess: Boolean,onRequestAccess: ()->Unit,canManageMedia: Boolean,onMediaManagement: ()->Unit,onTrash: ()->Unit,onVault: ()->Unit,onHidden: (String)->Unit,columns: Int,onColumns: (Int)->Unit,onNotice: (String?)->Unit,onAppLock: (Boolean)->Unit) {
     val context=LocalContext.current; val app=LuminaApplication.instance
     val prefs=app.preferences; val scope=rememberCoroutineScope(); val theme=LocalThemeChoice.current
     var themeDialog by remember { mutableStateOf(false) }
@@ -106,6 +106,13 @@ import java.util.Locale
         item { SettingRow(Icons.Rounded.VisibilityOff,"Hidden folders","${state.hidden.size} hidden · display preference only",onClick={ hiddenDialog=true }) }
         item { SettingRow(Icons.Rounded.Fingerprint,"App lock","Use fingerprint or device screen lock",trailing={ Switch(appLock,onAppLock) },onClick={ onAppLock(!appLock) }) }
         item { SettingRow(Icons.Rounded.PermMedia,"Media access",if(fullAccess) "Full photo and video access" else if(hasAccess) "Limited access" else "No access",onClick=onRequestAccess) }
+        item {
+            SettingRow(Icons.Rounded.ManageAccounts, "Media management",
+                if (canManageMedia && fullAccess) "Lumina confirms trash, restore and delete"
+                else if (canManageMedia) "Android may confirm changes with limited media access"
+                else "Allow Lumina to confirm shared-file changes. Android confirms by default.",
+                onClick = onMediaManagement)
+        }
         item { TextButton(onClick={ context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:${context.packageName}"))) }) { Text("Open Android app settings") } }
         item { SectionLabel("MAKE IT YOURS") }
         item { SettingRow(Icons.Rounded.Palette,"Appearance",theme.value,onClick={ themeDialog=true }) }

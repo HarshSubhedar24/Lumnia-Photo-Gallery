@@ -64,7 +64,11 @@ import kotlinx.coroutines.launch
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(pager,modifier=Modifier.fillMaxSize(),key={ items[it].key },beyondViewportPageCount=0) { index ->
                 val item=items[index]
-                if(item.video) VideoPlayer(item,index==pager.currentPage,positions) else ZoomImage(item) { chrome=!chrome }
+                if (item.video) {
+                    Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                        VideoPlayer(item, index == pager.currentPage, positions)
+                    }
+                } else ZoomImage(item) { chrome = !chrome }
             }
             if(chrome) {
                 Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.68f)).statusBarsPadding().align(Alignment.TopCenter)) {
@@ -73,16 +77,34 @@ import kotlinx.coroutines.launch
                             ActionIcon(Icons.Rounded.ArrowBack,"Close viewer",onClick=onClose)
                             Column(Modifier.weight(1f)) { Text(media.name,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=Color.White); Text("${pager.currentPage+1} / ${items.size}",style=MaterialTheme.typography.bodySmall,color=Color.LightGray) }
                             if(!media.vault) ActionIcon(if(slideshow) Icons.Rounded.Pause else Icons.Rounded.Slideshow,if(slideshow) "Pause slideshow" else "Start slideshow") { slideshow=!slideshow }
-                            ActionIcon(Icons.Rounded.MoreVert,"Media options") { menu=true }
-                            DropdownMenu(menu,{ menu=false }) {
-                                val entries=if(media.vault) listOf("export" to "Export private file","delete" to "Delete permanently")
-                                    else listOf("album" to "Add to album","tag" to "Edit tags","copy" to "Copy to folder","move" to "Move to folder","vault" to "Add to vault","hide" to "Hide this folder")
-                                entries.forEach { (key,label) -> DropdownMenuItem(text={ Text(label) },onClick={ menu=false; onAction(key,media) }) }
+                            Box {
+                                ActionIcon(Icons.Rounded.MoreVert,"Media options") { menu=true }
+                                DropdownMenu(menu,{ menu=false }) {
+                                    val entries = when {
+                                        media.vault && media.video -> listOf("info" to "Details", "export" to "Export private file", "delete" to "Delete permanently")
+                                        media.vault -> listOf("export" to "Export private file", "delete" to "Delete permanently")
+                                        media.video -> listOf(
+                                            "favorite" to if (media.key in favorites) "Remove from favorites" else "Favorite",
+                                            "edit" to "Trim video", "share" to "Share", "info" to "Details",
+                                            "copy" to "Copy to folder", "move" to "Move to folder", "vault" to "Add to vault",
+                                            "trash" to "Move to Trash"
+                                        )
+                                        else -> listOf("album" to "Add to album", "tag" to "Edit tags", "copy" to "Copy to folder",
+                                            "move" to "Move to folder", "vault" to "Add to vault", "hide" to "Hide this folder")
+                                    }
+                                    entries.forEach { (key, label) ->
+                                        DropdownMenuItem(text = { Text(label) }, onClick = {
+                                            menu = false
+                                            if (key == "edit" || key == "trash" || key == "delete") slideshow = false
+                                            onAction(key, media)
+                                        })
+                                    }
+                                }
                             }
                         }
                     }
                 }
-                Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.72f)).navigationBarsPadding().padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
+                if (!media.video) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha=.72f)).navigationBarsPadding().padding(vertical=12.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
                     CompositionLocalProvider(LocalContentColor provides Color.White) {
                         if(!media.vault) {
                             ViewerAction(if(media.key in favorites) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,"Favorite") { onAction("favorite",media) }

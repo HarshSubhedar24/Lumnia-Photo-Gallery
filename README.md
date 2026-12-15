@@ -50,8 +50,9 @@ On first launch, choose full or selected photo and video access. With selected a
 ### Exports, copies, and trash
 
 - Photo edits create new JPEGs in `Pictures/Lumina`. Video trims create new MP4s in `Movies/Lumina`. The source remains available. JPEG exports omit original EXIF, including location metadata. Animated images export a still frame, and the displayed JPEG size is an estimate.
-- Copies are streamed and verified by reading the destination back and comparing SHA-256 hashes. For a move, Android requests separate consent to remove the original after verification. Canceling that consent keeps both copies. Conflicting destination names can be renamed or skipped.
+- Copies are streamed and verified by reading the destination back and comparing SHA-256 hashes. For a move, you confirm removal of the original after verification. Canceling keeps both copies. Conflicting destination names can be renamed or skipped.
 - Android manages shared-media trash retention. Lumina shows expiry details when MediaStore supplies them. Permanent deletion is separately confirmed. Hiding a folder affects its visibility inside Lumina. Encryption is available through the private vault.
+- Android confirms shared-file changes by default. To use Lumina's confirmation for trash, restore, and permanent deletion, enable **More → Media management** in the app and allow Lumina in Android settings. Android may still require confirmation with limited photo or video access.
 
 ## Privacy, permissions, and vault recovery
 
@@ -60,6 +61,7 @@ On first launch, choose full or selected photo and video access. With selected a
 | `READ_MEDIA_IMAGES` | Read authorized shared photos and images. |
 | `READ_MEDIA_VIDEO` | Read authorized shared videos. |
 | `READ_MEDIA_VISUAL_USER_SELECTED` | Support Android's selected-media access and reselection. |
+| `MANAGE_MEDIA` | Optional special access for Lumina to confirm changes to shared media. |
 | `USE_BIOMETRIC` | Use Android's authentication prompt for vault and optional app lock. |
 
 Lumina uses scoped storage, content URIs, and Android's document picker for user-selected files and destinations. The optional app lock and the vault use Android biometric or device-credential authentication. A secure device screen lock is required.
