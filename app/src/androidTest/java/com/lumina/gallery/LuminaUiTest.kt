@@ -95,7 +95,7 @@ class LuminaUiTest {
         ui.onNode(hasText("Albums") and isSelected()).assertExists()
 
         val cameraPhoto = "Lumina_camera_${UUID.randomUUID()}.jpg"
-        publishDatedPhoto(cameraPhoto, "DCIM/Camera", System.currentTimeMillis())
+        val cameraUri = publishDatedPhoto(cameraPhoto, "DCIM/Camera", System.currentTimeMillis())
         val cameraCard = ui.onNodeWithText("Camera")
         val videosCard = ui.onNodeWithText("Videos")
         assertTrue(cameraCard.fetchSemanticsNode().boundsInRoot.top < videosCard.fetchSemanticsNode().boundsInRoot.top)
@@ -103,9 +103,71 @@ class LuminaUiTest {
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(cameraPhoto).assertIsDisplayed()
         ui.onNodeWithContentDescription(newer).assertDoesNotExist()
+
+        val original = context.contentResolver.openInputStream(cameraUri)!!.use { it.readBytes() }
+        val sourceKey = runBlocking { MediaRepository(context).load().single { it.name == cameraPhoto }.key }
+        ui.onNodeWithContentDescription(cameraPhoto).performClick()
+        ui.onNodeWithContentDescription("Edit").performClick()
+        val preview = ui.onNodeWithContentDescription("Edit preview")
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription("Edit preview").fetchSemanticsNodes().isNotEmpty() }
+        preview.assertIsDisplayed()
+        ui.onNodeWithContentDescription("Exposure").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(18f) }
+        ui.onNodeWithText("+18").assertIsDisplayed()
+        ui.onNodeWithText("Crop").performClick()
+        val cropWindow = ui.onNodeWithContentDescription("Crop window")
+        fun cropDescription() = cropWindow.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.StateDescription]
+        val originalFrame = cropDescription()
+        cropWindow.performTouchInput {
+            swipe(Offset(width * .95f, height * .95f), Offset(width * .65f, height * .65f), durationMillis = 550)
+        }
+        val resizedFrame = cropDescription()
+        assertNotEquals("Dragging a corner should resize the crop", originalFrame, resizedFrame)
+        cropWindow.performTouchInput {
+            swipe(Offset(width * .4f, height * .45f), Offset(width * .55f, height * .55f), durationMillis = 450)
+        }
+        assertNotEquals("Dragging inside the crop should move it", resizedFrame, cropDescription())
+        ui.onNodeWithContentDescription("Undo").performClick()
+        assertEquals(resizedFrame, cropDescription())
+        ui.onNodeWithContentDescription("Undo").performClick()
+        assertEquals(originalFrame, cropDescription())
+        ui.onNodeWithText("90°").performClick()
+        ui.onNodeWithContentDescription("Undo").performClick()
+        ui.onNodeWithContentDescription("Redo").performClick()
+        ui.onNodeWithText("Filters").performClick()
+        ui.onNodeWithText("Warm").performClick()
+        ui.onNode(hasText("More") and hasAnyAncestor(isDialog())).performClick()
+        ui.onNodeWithText("Enhance").performClick()
+        ui.onNodeWithText("Before").performClick()
+        ui.onNodeWithText("Before").performClick()
+        preview.assertIsDisplayed()
+        ui.onNodeWithText("Markup").performClick()
+        preview.performTouchInput { swipe(Offset(width * .2f, height * .5f), Offset(width * .8f, height * .5f)) }
+        ui.onNodeWithContentDescription("Save a copy").performClick()
+
+        val db = (context.applicationContext as LuminaApplication).database.readableDatabase
+        var exported: Uri? = null
+        ui.waitUntil(15_000) {
+            db.rawQuery("SELECT output_uri FROM edits WHERE source_key = ?", arrayOf(sourceKey)).use { rows ->
+                if (rows.moveToFirst()) exported = Uri.parse(rows.getString(0))
+            }
+            exported != null
+        }
+        val output = checkNotNull(exported)
+        created += output
+        val edited = runBlocking { MediaOperations.decode(context, output, 1600) }
+        try {
+            assertEquals(24, edited.width)
+            assertEquals(32, edited.height)
+            assertTrue("White markup should be present in the saved JPEG", (0 until edited.width).any { x ->
+                Color.green(edited.getPixel(x, edited.height / 2)) > 100
+            })
+        } finally {
+            edited.recycle()
+        }
+        assertArrayEquals(original, context.contentResolver.openInputStream(cameraUri)!!.use { it.readBytes() })
     }
 
-    private fun publishDatedPhoto(name: String, folder: String, capturedAt: Long) {
+    private fun publishDatedPhoto(name: String, folder: String, capturedAt: Long): Uri {
         val resolver = context.contentResolver
         val values = android.content.ContentValues().apply {
             put(MediaColumns.DISPLAY_NAME, name)
@@ -116,7 +178,7 @@ class LuminaUiTest {
         }
         val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
         created += uri
-        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+        val bitmap = Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888)
         try {
             resolver.openOutputStream(uri)!!.use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
             // MediaStore may recalculate DATE_TAKEN when publishing a pending JPEG.
@@ -132,6 +194,7 @@ class LuminaUiTest {
         } finally {
             bitmap.recycle()
         }
+        return uri
     }
     @Test fun timelineArrowsAndDragNavigateAcrossMonths() {
         val dates = listOf("2026-04-12T12:00:00Z", "2026-03-12T12:00:00Z", "2026-02-12T12:00:00Z")

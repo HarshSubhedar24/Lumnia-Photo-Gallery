@@ -18,6 +18,23 @@ import java.util.UUID
 
 @RunWith(AndroidJUnit4::class)
 class DeviceMediaTest {
+    @Test fun offCenterCropExportsTheSelectedPixels() {
+        val source = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(source)
+        canvas.drawColor(Color.RED)
+        canvas.drawRect(72f, 0f, 120f, 80f, Paint().apply { color = Color.BLUE })
+        val selected = PhotoCrop(0f, .2f, .3f, .8f).moveBy(.7f, 0f)
+        val result = MediaOperations.render(source, PhotoEdit(cropWindow = selected))
+        try {
+            assertEquals(36, result.width)
+            assertEquals(48, result.height)
+            assertEquals(Color.BLUE, result.getPixel(0, 0))
+            assertEquals(Color.BLUE, result.getPixel(result.width - 1, result.height - 1))
+        } finally {
+            result.recycle()
+            source.recycle()
+        }
+    }
     private val context=InstrumentationRegistry.getInstrumentation().targetContext
     private val created=mutableListOf<Uri>()
     private fun hash(uri: Uri): ByteArray = context.contentResolver.openInputStream(uri)!!.use { MessageDigest.getInstance("SHA-256").digest(it.readBytes()) }

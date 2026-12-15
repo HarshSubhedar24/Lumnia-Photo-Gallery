@@ -2,6 +2,9 @@ package com.lumina.gallery
 
 import android.net.Uri
 import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
@@ -17,11 +20,12 @@ data class Media(
             folder.split('/').any { it.equals("screenshots", ignoreCase = true) || it.equals("screenshot", ignoreCase = true) } ||
                 screenshotName.containsMatchIn(name)
             )
-    val day by lazy { SimpleDateFormat("EEEE, d MMMM yyyy", Locale.getDefault()).format(Date(date)) }
+    val day by lazy { galleryDay.withLocale(Locale.getDefault()).format(Instant.ofEpochMilli(date).atZone(ZoneId.systemDefault())) }
     val searchableDate by lazy { SimpleDateFormat("yyyy-MM-dd MMMM", Locale.getDefault()).format(Date(date)) }
 }
 
 private val screenshotName = Regex("^screenshot(?:[_ -]|\\.)", RegexOption.IGNORE_CASE)
+private val galleryDay = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")
 
 data class Album(val id: Long, val name: String, val keys: Set<String>)
 enum class Order(val label: String) { NEWEST("Newest first"), OLDEST("Oldest first"), NAME("Name A-Z"), NAME_DESC("Name Z-A"), SIZE("Largest first"), SIZE_ASC("Smallest first") }
@@ -32,11 +36,20 @@ object LibraryFilter {
               tags: Map<String, String>, albumNames: Map<String, String>,
               start: String = "", end: String = ""): List<Media> {
         val words = query.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+        val dateFormat = if (start.isNotBlank() || end.isNotBlank()) SimpleDateFormat("yyyy-MM-dd", Locale.ROOT) else null
         val filtered = items.filter { m ->
+            val matchesKind = when (kind) {
+                Kind.ALL -> true
+                Kind.VIDEO -> m.video
+                Kind.PHOTO -> !m.video
+                Kind.GIF -> m.mime == "image/gif"
+            }
+            if (!matchesKind) return@filter false
+            val date = dateFormat?.format(Date(m.date))
+            if (date != null && ((start.isNotBlank() && date < start) || (end.isNotBlank() && date > end))) return@filter false
+            if (words.isEmpty()) return@filter true
             val haystack = "${m.name} ${m.folder} ${m.mime} ${m.searchableDate} ${tags[m.key].orEmpty()} ${albumNames[m.key].orEmpty()}".lowercase(Locale.ROOT)
-            val date = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(Date(m.date))
-            (kind == Kind.ALL || kind == Kind.VIDEO && m.video || kind == Kind.PHOTO && !m.video || kind == Kind.GIF && m.mime == "image/gif") &&
-                words.all(haystack::contains) && (start.isBlank() || date >= start) && (end.isBlank() || date <= end)
+            words.all(haystack::contains)
         }
         return when(order) {
             Order.NEWEST -> filtered.sortedByDescending { it.date }

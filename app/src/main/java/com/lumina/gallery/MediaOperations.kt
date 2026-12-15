@@ -7,7 +7,6 @@ import android.graphics.Canvas
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
-import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -31,7 +30,17 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class PhotoEdit(val angle: Float = 0f, val crop: Float = 1f, val enhance: Boolean = false, val quality: Int = 92, val maxEdge: Int = 4096)
+data class PhotoEdit(
+    val angle: Float = 0f,
+    val crop: Float = 1f,
+    val enhance: Boolean = false,
+    val quality: Int = 92,
+    val maxEdge: Int = 4096,
+    val adjustments: Map<PhotoAdjustment, Float> = emptyMap(),
+    val filter: PhotoFilter = PhotoFilter.Original,
+    val strokes: List<PhotoStroke> = emptyList(),
+    val cropWindow: PhotoCrop = PhotoCrop()
+)
 
 object MediaOperations {
     suspend fun copyVerified(input: () -> InputStream, output: () -> OutputStream, verify: () -> InputStream,
@@ -82,20 +91,25 @@ object MediaOperations {
         val radians=Math.toRadians(edit.angle.toDouble())
         val rawW=kotlin.math.abs(w*kotlin.math.cos(radians))+kotlin.math.abs(h*kotlin.math.sin(radians))
         val rawH=kotlin.math.abs(h*kotlin.math.cos(radians))+kotlin.math.abs(w*kotlin.math.sin(radians))
-        val scale=minOf(1.0,edit.maxEdge/maxOf(rawW,rawH)).toFloat()
-        val output=Bitmap.createBitmap(kotlin.math.round(rawW*scale).toInt().coerceAtLeast(1),kotlin.math.round(rawH*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
+        val frame = edit.cropWindow
+        val width = rawW * frame.width
+        val height = rawH * frame.height
+        val scale = minOf(1.0, edit.maxEdge / maxOf(width, height)).toFloat()
+        val output = Bitmap.createBitmap(kotlin.math.round(width * scale).toInt().coerceAtLeast(1),
+            kotlin.math.round(height * scale).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
         val paint=Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        if(edit.enhance) {
-            val matrix=ColorMatrix().apply { setSaturation(1.12f) }
-            matrix.postConcat(ColorMatrix(floatArrayOf(1.06f,0f,0f,0f,3f, 0f,1.06f,0f,0f,3f, 0f,0f,1.06f,0f,3f, 0f,0f,0f,1f,0f)))
-            paint.colorFilter=ColorMatrixColorFilter(matrix)
-        }
+        paint.colorFilter = edit.colorFilter()
         Canvas(output).apply {
             drawColor(android.graphics.Color.BLACK)
-            translate(output.width/2f,output.height/2f); scale(scale,scale); rotate(edit.angle)
+            translate(
+                output.width / 2f + (rawW * (.5f - (frame.left + frame.right) / 2f) * scale).toFloat(),
+                output.height / 2f + (rawH * (.5f - (frame.top + frame.bottom) / 2f) * scale).toFloat()
+            )
+            scale(scale,scale); rotate(edit.angle)
             val left=(bitmap.width-w)/2; val top=(bitmap.height-h)/2
             drawBitmap(bitmap,android.graphics.Rect(left,top,left+w,top+h),android.graphics.RectF(-w/2f,-h/2f,w/2f,h/2f),paint)
         }
+        edit.applyToneAndMarkup(output)
         return output
     }
     suspend fun savePhoto(context: Context, media: Media, edit: PhotoEdit): Uri = withContext(Dispatchers.IO) {

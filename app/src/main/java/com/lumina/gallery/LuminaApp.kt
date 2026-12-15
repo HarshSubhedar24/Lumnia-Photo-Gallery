@@ -179,12 +179,15 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val base=builtInAlbum ?: when(page) {
         "Trash" -> state.trash
         "Vault" -> if(vaultUnlocked) vaultItems else emptyList()
-        else -> publicItems.filter { (folder==null || "${it.volume}:${it.folder}"==folder) && (activeAlbum==null || it.key in activeAlbum.keys) && (!onlyFavorites || it.key in state.favorites) }
+        else -> if (folder == null && activeAlbum == null && !onlyFavorites) publicItems else
+            remember(publicItems, folder, activeAlbum, onlyFavorites, state.favorites) {
+                publicItems.filter { (folder==null || "${it.volume}:${it.folder}"==folder) && (activeAlbum==null || it.key in activeAlbum.keys) && (!onlyFavorites || it.key in state.favorites) }
+            }
     }
     val visible = builtInAlbum ?: remember(base,query,kind,order,state.tags,albumNames,startDate,endDate) {
         LibraryFilter.apply(base,query,kind,order,state.tags,albumNames,startDate,endDate)
     }
-    val chosen=base.filter { it.key in selected }
+    val chosen = remember(base, selected) { if (selected.isEmpty()) emptyList() else base.filter { it.key in selected } }
     LaunchedEffect(query,page) {
         if(page=="Search" && query.trim().length>1) {
             delay(1200)
