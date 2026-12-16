@@ -84,8 +84,12 @@ import kotlinx.coroutines.launch
                                 ActionIcon(Icons.Rounded.MoreVert,"Media options") { menu=true }
                                 DropdownMenu(menu,{ menu=false }) {
                                     val entries = when {
-                                        media.vault && media.video -> listOf("info" to "Details", "export" to "Export private file", "delete" to "Delete permanently")
-                                        media.vault -> listOf("export" to "Export private file", "delete" to "Delete permanently")
+                                        media.vault -> buildList {
+                                            if (media.video) add("info" to "Details")
+                                            add("vaultRecover" to "Recover to Gallery")
+                                            add("export" to "Export private file")
+                                            add("delete" to "Delete permanently")
+                                        }
                                         media.video -> listOf(
                                             "favorite" to if (media.key in favorites) "Remove from favorites" else "Favorite",
                                             "edit" to "Trim video", "share" to "Share", "info" to "Details",

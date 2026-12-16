@@ -41,7 +41,7 @@ class LuminaUiTest {
         ui.onNodeWithText("Choose media access").assertExists()
         screenshot("onboarding")
         ui.onNodeWithText("More").performClick()
-        ui.onNodeWithText("Private vault").assertExists()
+        ui.onNodeWithText("Private vault").assertDoesNotExist()
         val settings = ui.onNode(hasScrollToIndexAction())
         settings.performScrollToNode(hasText("Media management"))
         ui.onNodeWithText("Media management").assertIsDisplayed()
@@ -50,6 +50,43 @@ class LuminaUiTest {
         ui.onNodeWithText("Dark").performClick()
         ui.onNodeWithText("Appearance").assertExists()
     }
+    @Test fun photosLongPressAuthenticatesFromEveryTabWithoutNavigatingOnCancel() {
+        val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
+        org.junit.Assume.assumeTrue(keyguard.isDeviceSecure)
+        val tabRole = SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Tab)
+        val photos = ui.onNode(hasText("Photos") and tabRole)
+        listOf("Photos", "Albums", "Search", "More").forEach { tab ->
+            val origin = ui.onNode(hasText(tab) and tabRole and isSelected())
+            ui.onNode(hasText(tab) and tabRole).performClick()
+            origin.assertExists()
+            if (tab == "More") {
+                val action = photos.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.OnLongClick]
+                    .action ?: error("Photos must expose an accessible long-click action")
+                ui.runOnIdle {
+                    assertTrue(action())
+                    assertTrue(action())
+                }
+            } else {
+                photos.performTouchInput { longClick(position = Offset(center.x, height * .75f)) }
+            }
+            cancelVaultPrompt()
+            origin.assertExists()
+            ui.onNodeWithContentDescription("Lock vault").assertDoesNotExist()
+        }
+        photos.performClick()
+        photos.assertIsSelected()
+    }
+
+    private fun cancelVaultPrompt() {
+        val automation = instrumentation.uiAutomation
+        ui.waitUntil(10_000) {
+            automation.rootInActiveWindow?.findAccessibilityNodeInfosByText("Open your encrypted private gallery")
+                ?.isNotEmpty() == true
+        }
+        assertTrue(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        ui.waitUntil(10_000) { automation.rootInActiveWindow?.packageName?.toString() == context.packageName }
+    }
+
     @Test fun selectedOnlyShowsDisposableMediaAndOpensTheViewer() {
         // Never grant broad access on the owner's phone. The app can see its own synthetic fixtures.
         assertEquals(PackageManager.PERMISSION_DENIED,context.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES))
@@ -240,8 +277,12 @@ class LuminaUiTest {
                 Media("$month-$index", Uri.EMPTY, "Item $month-$index", "image/jpeg", java.time.Instant.parse(date).toEpochMilli())
             }
         }
+        val jump = androidx.compose.runtime.mutableStateOf<PhotoPeriod?>(null)
         ui.activityRule.scenario.onActivity { activity ->
-            activity.setContent { LuminaTheme { MediaGrid(media, emptySet(), emptySet(), dated = true, onClick = {}, onSelect = {}) } }
+            activity.setContent { LuminaTheme {
+                MediaGrid(media, emptySet(), emptySet(), dated = true, jumpTo = jump.value,
+                    onJumpHandled = { jump.value = null }, onClick = {}, onSelect = {})
+            } }
         }
         val down = ui.onNodeWithContentDescription("Scroll down")
         val up = ui.onNodeWithContentDescription("Scroll up")
@@ -254,7 +295,68 @@ class LuminaUiTest {
         val lastMonth = timelineMonths(media.groupBy { it.day }.values).last().label
         ui.onNode(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, lastMonth))
             .assertExists()
+        ui.runOnIdle { jump.value = PhotoPeriod(2026, 3) }
+        ui.waitUntil(10_000) { ui.onAllNodesWithText(media[30].day).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(media[30].day).assertIsDisplayed()
     }
+    @Test fun longPressThenScrollSelectsPhotosAndVideosAcrossDateHeaders() {
+        val media = List(90) { index ->
+            val mime = if (index % 2 == 0) "image/jpeg" else "video/mp4"
+            val day = if (index < 18) "2026-04-12T12:00:00Z" else "2026-03-12T12:00:00Z"
+            Media("range-$index", Uri.EMPTY, "Range item $index", mime, java.time.Instant.parse(day).toEpochMilli())
+        }
+        val selection = androidx.compose.runtime.mutableStateOf(emptySet<String>())
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LuminaTheme {
+                    MediaGrid(media, selection.value, emptySet(), dated = true,
+                        onExtendSelection = { selection.value += it },
+                        onClick = { selection.value -= it.key },
+                        onSelect = { selection.value += it.key })
+                }
+            }
+        }
+        fun scrollDown() = ui.onRoot().performTouchInput {
+            swipe(Offset(width * .4f, height * .85f), Offset(width * .4f, height * .2f), durationMillis = 600)
+        }
+
+        val anchor = media[2]
+        ui.waitUntil(10_000) { ui.onAllNodesWithText(anchor.name).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithText(anchor.name).performTouchInput { longClick() }
+        ui.runOnIdle { assertEquals(setOf(anchor.key), selection.value) }
+        scrollDown()
+        ui.runOnIdle {
+            assertTrue(media[19].key in selection.value)
+            val last = media.indexOfLast { it.key in selection.value }
+            assertEquals(media.subList(2, last + 1).map { it.key }.toSet(), selection.value)
+            selection.value = emptySet()
+        }
+        scrollDown()
+        ui.runOnIdle { assertTrue(selection.value.isEmpty()) }
+    }
+
+    @Test fun vaultViewerOffersGalleryRecoveryAlongsideFileExport() {
+        val photo = Media("private-photo", Uri.EMPTY, "Private test photo", "image/jpeg", 0, vault = true)
+        val video = photo.copy(key = "private-video", name = "Private test video", mime = "video/mp4")
+        var request: Pair<String, Media>? = null
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { LuminaTheme {
+                ViewerScreen(listOf(photo, video), photo, emptySet(), onClose = {}) { action, media ->
+                    request = action to media
+                }
+            } }
+        }
+        val menu = ui.onNodeWithContentDescription("Media options")
+        menu.performClick()
+        ui.onNodeWithText("Export private file").assertIsDisplayed()
+        ui.onNodeWithText("Recover to Gallery").performClick()
+        ui.runOnIdle { assertEquals("vaultRecover" to photo, request) }
+        ui.onNodeWithContentDescription("Next item").performClick()
+        menu.performClick()
+        ui.onNodeWithText("Recover to Gallery").performClick()
+        ui.runOnIdle { assertEquals("vaultRecover" to video, request) }
+    }
+
     @Test fun videoPreviewKeepsMediaActionsInTheOverflowMenu() {
         val name = "Lumina_thumbnail_test_${UUID.randomUUID()}.mp4"
         val video = runBlocking {
@@ -366,6 +468,13 @@ class LuminaUiTest {
         ui.onNode(hasSetTextAction()).performTextReplacement("Lumina_scene")
         ui.onNodeWithText("Device storage").assertDoesNotExist()
         ui.onNodeWithText("Manage storage").assertDoesNotExist()
+        if (context.getSystemService(android.app.KeyguardManager::class.java).isDeviceSecure) {
+            ui.onNode(hasText("Photos") and isNotSelected() and hasClickAction()
+                and SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsActions.OnLongClick))
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
+            cancelVaultPrompt()
+            ui.onNode(hasSetTextAction() and hasText("Lumina_scene")).assertExists()
+        }
         ui.onNodeWithContentDescription("Clear search").performClick()
         ui.onNodeWithText("Manage storage").performClick()
         listOf("Total", "Used", "Available").forEach { ui.onNodeWithText(it).assertIsDisplayed() }
@@ -381,6 +490,10 @@ class LuminaUiTest {
         instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
         ui.onNodeWithText("Manage storage").assertIsDisplayed()
         usage.assertIsDisplayed()
+        ui.onNodeWithText("Manage storage").performClick()
+        ui.onNodeWithText("Downloads").performScrollTo().performClick()
+        ui.onNodeWithContentDescription("Clear cleanup filter").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Manage storage").assertIsDisplayed()
     }
 
     @Test fun storageCardStaysReadableAcrossThemesAndFontSizes() {

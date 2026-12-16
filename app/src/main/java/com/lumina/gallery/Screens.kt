@@ -6,6 +6,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -79,7 +80,7 @@ import java.util.Locale
 }
 @Composable fun SectionLabel(text: String) { Text(text,Modifier.padding(top=14.dp,bottom=2.dp),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) }
 
-@Composable fun SettingsScreen(state: LibraryState,hasAccess: Boolean,fullAccess: Boolean,onRequestAccess: ()->Unit,canManageMedia: Boolean,onMediaManagement: ()->Unit,onTrash: ()->Unit,onVault: ()->Unit,onHidden: (String)->Unit,columns: Int,onColumns: (Int)->Unit,onNotice: (String?)->Unit,onAppLock: (Boolean)->Unit) {
+@Composable fun SettingsScreen(state: LibraryState,hasAccess: Boolean,fullAccess: Boolean,onRequestAccess: ()->Unit,canManageMedia: Boolean,onMediaManagement: ()->Unit,onTrash: ()->Unit,onHidden: (String)->Unit,columns: Int,onColumns: (Int)->Unit,onNotice: (String?)->Unit,onAppLock: (Boolean)->Unit) {
     val context=LocalContext.current; val app=LuminaApplication.instance
     val prefs=app.preferences; val scope=rememberCoroutineScope(); val theme=LocalThemeChoice.current
     var themeDialog by remember { mutableStateOf(false) }
@@ -102,7 +103,6 @@ import java.util.Locale
         } }
         item { SectionLabel("LIBRARY & PRIVACY") }
         item { SettingRow(Icons.Rounded.DeleteOutline,"Trash","${state.trash.size} recoverable items",onClick=onTrash) }
-        item { SettingRow(Icons.Rounded.Lock,"Private vault","Encrypted, authenticated, on your device",onClick=onVault) }
         item { SettingRow(Icons.Rounded.VisibilityOff,"Hidden folders","${state.hidden.size} hidden · display preference only",onClick={ hiddenDialog=true }) }
         item { SettingRow(Icons.Rounded.Fingerprint,"App lock","Use fingerprint or device screen lock",trailing={ Switch(appLock,onAppLock) },onClick={ onAppLock(!appLock) }) }
         item { SettingRow(Icons.Rounded.PermMedia,"Media access",if(fullAccess) "Full photo and video access" else if(hasAccess) "Limited access" else "No access",onClick=onRequestAccess) }
@@ -139,17 +139,36 @@ import java.util.Locale
     AlertDialog(onDismissRequest=onDismiss,title={ Text(title,maxLines=2) },text={ OutlinedTextField(text,{ if(it.length<=500) text=it },label={ Text(label) },singleLine=true) },dismissButton={ TextButton(onClick=onDismiss) { Text("Cancel") } },confirmButton={ TextButton(onClick={ onSave(text.trim()) },enabled=allowEmpty || text.isNotBlank()) { Text("Save") } })
 }
 
-@Composable fun FilterDialog(order: Order,kind: Kind,start: String,end: String,onDismiss: ()->Unit,onSave: (Order,Kind,String,String)->Unit) {
+@Composable fun FilterDialog(
+    order: Order, kind: Kind, start: String, end: String, onDismiss: () -> Unit,
+    search: Boolean = false, folderFilter: String = "", minSize: String = "", maxSize: String = "",
+    onSave: (Order, Kind, String, String, String, String, String) -> Unit
+) {
     var sort by remember { mutableStateOf(order) }; var type by remember { mutableStateOf(kind) }
     var from by remember { mutableStateOf(start) }; var until by remember { mutableStateOf(end) }
     fun valid(s: String): Boolean = s.isBlank() || runCatching { SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).apply { isLenient=false }.parse(s)!=null && Regex("\\d{4}-\\d{2}-\\d{2}").matches(s) }.getOrDefault(false)
     val datesValid=valid(from) && valid(until) && (from.isBlank() || until.isBlank() || from<=until)
+    var folder by remember { mutableStateOf(folderFilter) }
+    var minimum by remember { mutableStateOf(minSize) }
+    var maximum by remember { mutableStateOf(maxSize) }
+    val min = minimum.trim().toLongOrNull()
+    val max = maximum.trim().toLongOrNull()
+    val minimumValid = minimum.isBlank() || min != null && min in 0..(Long.MAX_VALUE / MB)
+    val maximumValid = maximum.isBlank() || max != null && max in 0..(Long.MAX_VALUE / MB) && (min == null || max >= min)
     AlertDialog(onDismissRequest=onDismiss,title={ Text("Sort & filter") },text={ Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("SORT BY",style=MaterialTheme.typography.labelSmall)
         Order.entries.forEach { o -> Row(Modifier.fillMaxWidth().clickable { sort=o },verticalAlignment=Alignment.CenterVertically) { RadioButton(sort==o,{ sort=o }); Text(o.label) } }
-        Row { Kind.entries.forEach { k -> TextButton(onClick={ type=k }) { Text(k.label,color=if(type==k) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) } } }
+        Row(Modifier.horizontalScroll(rememberScrollState())) { Kind.entries.forEach { k -> TextButton(onClick={ type=k }) { Text(k.label,color=if(type==k) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) } } }
         OutlinedTextField(from,{ from=it },label={ Text("From YYYY-MM-DD (optional)") },singleLine=true,isError=!valid(from))
         Spacer(Modifier.height(8.dp)); OutlinedTextField(until,{ until=it },label={ Text("To YYYY-MM-DD (optional)") },singleLine=true,isError=!datesValid)
-        TextButton(onClick={ from=""; until=""; type=Kind.ALL; sort=Order.NEWEST }) { Text("Reset filters") }
-    } },dismissButton={ TextButton(onClick=onDismiss) { Text("Cancel") } },confirmButton={ TextButton(onClick={ onSave(sort,type,from,until) },enabled=datesValid) { Text("Apply") } })
+        if (search) {
+            OutlinedTextField(folder, { folder = it }, label = { Text("Folder name or path") }, singleLine = true)
+            OutlinedTextField(minimum, { minimum = it }, label = { Text("Minimum size (MB)") }, singleLine = true, isError = !minimumValid)
+            OutlinedTextField(maximum, { maximum = it }, label = { Text("Maximum size (MB)") }, singleLine = true, isError = !maximumValid)
+        }
+        TextButton(onClick={ from=""; until=""; type=Kind.ALL; sort=Order.NEWEST; folder=""; minimum=""; maximum="" }) { Text("Reset filters") }
+    } },dismissButton={ TextButton(onClick=onDismiss) { Text("Cancel") } },confirmButton={ TextButton(
+        onClick={ onSave(sort,type,from,until,folder.trim(),minimum.trim(),maximum.trim()) },
+        enabled=datesValid && minimumValid && maximumValid
+    ) { Text("Apply") } })
 }

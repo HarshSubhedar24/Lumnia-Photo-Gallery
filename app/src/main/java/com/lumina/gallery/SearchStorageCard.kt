@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.dp
 internal fun SearchStorageCard(
     storage: DeviceStorageState,
     modifier: Modifier = Modifier,
+    onCleanup: ((CleanupCategory) -> Unit)? = null,
+    onFindDuplicates: (() -> Unit)? = null,
     onOpenSettings: () -> Boolean
 ) {
     var showDetails by rememberSaveable { mutableStateOf(false) }
@@ -51,7 +53,11 @@ internal fun SearchStorageCard(
         }
     }
     if (showDetails) {
-        StorageDetails(storage, onDismiss = { showDetails = false }, onOpenSettings = onOpenSettings)
+        StorageDetails(
+            storage, onDismiss = { showDetails = false }, onOpenSettings = onOpenSettings,
+            onCleanup = onCleanup?.let { cleanup -> { category -> showDetails = false; cleanup(category) } },
+            onFindDuplicates = onFindDuplicates?.let { find -> { showDetails = false; find() } }
+        )
     }
 }
 
@@ -91,7 +97,10 @@ private fun StorageSummary(storage: DeviceStorageState, modifier: Modifier) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun StorageDetails(storage: DeviceStorageState, onDismiss: () -> Unit, onOpenSettings: () -> Boolean) {
+private fun StorageDetails(
+    storage: DeviceStorageState, onDismiss: () -> Unit, onOpenSettings: () -> Boolean,
+    onCleanup: ((CleanupCategory) -> Unit)?, onFindDuplicates: (() -> Unit)?
+) {
     val context = LocalContext.current
     var settingsUnavailable by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -131,6 +140,21 @@ private fun StorageDetails(storage: DeviceStorageState, onDismiss: () -> Unit, o
             }
             if (settingsUnavailable) {
                 Text(stringResource(R.string.storage_settings_unavailable), color = MaterialTheme.colorScheme.error)
+            }
+            if (onCleanup != null || onFindDuplicates != null) {
+                HorizontalDivider()
+                Text("Storage cleanup", style = MaterialTheme.typography.titleMedium)
+                if (onCleanup != null) CleanupCategory.entries.forEach { category ->
+                    OutlinedButton(onClick = { onCleanup(category) }, modifier = Modifier.fillMaxWidth()) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(category.label)
+                            Text(category.description, style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+                if (onFindDuplicates != null) OutlinedButton(onClick = onFindDuplicates, modifier = Modifier.fillMaxWidth()) {
+                    Text("Find exact duplicates")
+                }
             }
         }
     }

@@ -102,7 +102,29 @@ class VaultManager(private val context: Context) {
     }
     suspend fun export(id: String,destination: Uri) = withContext(Dispatchers.IO) {
         requireUnlock()
-        MediaOperations.copyVerified({ stream(id) },{ context.contentResolver.openOutputStream(destination,"w")!! },{ context.contentResolver.openInputStream(destination)!! })
+        MediaOperations.copyVerified(
+            { stream(id) },
+            { context.contentResolver.openOutputStream(destination, "wt") ?: error("Unable to write selected file") },
+            { context.contentResolver.openInputStream(destination) ?: error("Unable to verify selected file") },
+            { requireUnlock() }
+        )
+    }
+
+    internal suspend fun recoverToGallery(id: String, progress: (Long) -> Unit = {}): Uri = withContext(Dispatchers.IO) {
+        val handle = open(id)
+        val metadata = handle.file.use { handle.metadata }
+        val name = metadata.getString("name")
+        val storedMime = metadata.getString("mime")
+        val mime = if (storedMime.startsWith("image/") || storedMime.startsWith("video/")) storedMime else {
+            val extension = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension).orEmpty()
+        }
+        require(mime.startsWith("image/") || mime.startsWith("video/")) { "Choose Export private file for this format." }
+        MediaOperations.publishVerifiedOriginal(context, mime.startsWith("video/"), name, mime,
+            metadata.getLong("date"), { stream(id) }) { bytes ->
+            requireUnlock()
+            progress(bytes)
+        }
     }
     suspend fun delete(id: String) = withContext(Dispatchers.IO) { requireUnlock(); check(file(id).delete()) { "Private file could not be deleted" } }
 }

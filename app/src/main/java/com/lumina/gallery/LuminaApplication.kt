@@ -36,8 +36,8 @@ class LuminaApplication : Application(), ImageLoaderFactory {
             val uri=android.provider.MediaStore.Files.getContentUri("external")
             val args=android.os.Bundle().apply {
                 putInt(android.provider.MediaStore.QUERY_ARG_MATCH_PENDING,android.provider.MediaStore.MATCH_ONLY)
-                putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,"owner_package_name=? AND is_pending=1 AND date_added<? AND (relative_path=? OR relative_path=?)")
-                putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,arrayOf(packageName,before.toString(),"Pictures/Lumina/","Movies/Lumina/"))
+                putString(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION,"owner_package_name=? AND is_pending=1 AND date_added<? AND relative_path IN (?,?,?)")
+                putStringArray(android.content.ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,arrayOf(packageName,before.toString(),"Pictures/Lumina/","Movies/Lumina/",RECOVERED_MEDIA_PATH))
             }
             contentResolver.query(uri,arrayOf("_id"),args,null)?.use { cursor -> while(cursor.moveToNext()) contentResolver.delete(android.content.ContentUris.withAppendedId(uri,cursor.getLong(0)),null,null) }
         }

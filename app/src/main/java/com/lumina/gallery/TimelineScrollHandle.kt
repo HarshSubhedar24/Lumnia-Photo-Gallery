@@ -47,7 +47,7 @@ internal fun timelineMonths(groups: Collection<List<Media>>): List<TimelineMonth
 }
 
 @Composable
-internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<TimelineMonth>, lastIndex: Int) {
+internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<TimelineMonth>, lastIndex: Int, onJump: () -> Unit) {
     val canScroll by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
     if (months.isEmpty() || !canScroll || lastIndex <= 0) return
 
@@ -108,12 +108,16 @@ internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<Tim
                 Modifier.width(48.dp).clip(CircleShape).background(colors.inverseSurface)
                     .semantics { stateDescription = month.label }
                     .draggable(dragState, Orientation.Vertical,
-                        onDragStarted = { dragFraction = scrollFraction() },
+                        onDragStarted = {
+                            onJump()
+                            dragFraction = scrollFraction()
+                        },
                         onDragStopped = { dragFraction = null })
             ) {
                 Box(
                     Modifier.fillMaxWidth().height(32.dp)
                         .clickable(enabled = grid.canScrollBackward, role = Role.Button, onClickLabel = "Scroll up") {
+                            onJump()
                             val target = if (grid.firstVisibleItemIndex > month.firstIndex) month.firstIndex
                                 else months.getOrNull(monthIndex - 1)?.firstIndex ?: 0
                             monthJump++
@@ -124,6 +128,7 @@ internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<Tim
                 Box(
                     Modifier.fillMaxWidth().height(32.dp)
                         .clickable(enabled = grid.canScrollForward, role = Role.Button, onClickLabel = "Scroll down") {
+                            onJump()
                             monthJump++
                             grid.requestScrollToItem(months.getOrNull(monthIndex + 1)?.firstIndex ?: lastIndex)
                         },

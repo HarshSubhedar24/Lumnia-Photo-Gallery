@@ -4,6 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -97,22 +102,105 @@ private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
 private data class TimelineEntries(
     val groups: Map<String, List<Media>>,
     val months: List<TimelineMonth>,
-    val lastIndex: Int
+    val keys: List<String?>
 )
 
+private data class ScrollSelection(val key: String, val anchorIndex: Int, val initialLastVisibleIndex: Int)
+
 @OptIn(ExperimentalFoundationApi::class)
-@Composable fun MediaGrid(items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean, columns: Int = 3, isHome: Boolean = false, onClick: (Media)->Unit, onSelect: (Media)->Unit) {
+@Composable internal fun MediaGrid(
+    items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean,
+    columns: Int = 3, isHome: Boolean = false, onExtendSelection: ((List<String>) -> Unit)? = null,
+    selectionVersion: Int = 0,
+    jumpTo: PhotoPeriod? = null, onJumpHandled: () -> Unit = {}, onZoomOut: (() -> Unit)? = null,
+    onClick: (Media) -> Unit, onSelect: (Media) -> Unit
+) {
     val prefetch = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 2) }
     val gridState = rememberLazyGridState(prefetchStrategy = prefetch)
     val timeline = remember(items, dated) { mutableStateOf<TimelineEntries?>(null) }
     LaunchedEffect(timeline) {
         if (dated) timeline.value = withContext(Dispatchers.Default) {
             val groups = items.groupBy { it.day }
-            TimelineEntries(groups, timelineMonths(groups.values), items.size + groups.size - 1)
+            val keys = buildList(items.size + groups.size) {
+                for (group in groups.values) {
+                    add(null) // Full-width date header.
+                    for (media in group) add(media.key)
+                }
+            }
+            TimelineEntries(groups, timelineMonths(groups.values), keys)
         }
     }
     val index = timeline.value
-    val gridModifier = Modifier.fillMaxSize().photosScrollFrameRate(isHome, gridState)
+    LaunchedEffect(jumpTo, index) {
+        if (jumpTo != null && index != null) {
+            val target = withContext(Dispatchers.Default) {
+                var position = 0
+                for (group in index.groups.values) {
+                    if (jumpTo.matches(group.first())) return@withContext position
+                    position += group.size + 1
+                }
+                null
+            }
+            if (target != null) gridState.requestScrollToItem(target)
+            onJumpHandled()
+        }
+    }
+    var scrollSelection by remember(items, index, columns, selectionVersion) { mutableStateOf<ScrollSelection?>(null) }
+    val extendSelection by rememberUpdatedState(onExtendSelection)
+    val activeSelection = scrollSelection?.takeIf { it.key in selected }
+    LaunchedEffect(activeSelection) {
+        if (activeSelection == null) {
+            scrollSelection = null
+            return@LaunchedEffect
+        }
+        var nextIndex = activeSelection.anchorIndex + 1
+        snapshotFlow {
+            if (gridState.isScrollInProgress) gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index else null
+        }.collect { lastVisible ->
+            if (scrollSelection == activeSelection && lastVisible != null &&
+                lastVisible > activeSelection.initialLastVisibleIndex && lastVisible >= nextIndex
+            ) {
+                val keys = (nextIndex..lastVisible).mapNotNull { position ->
+                    if (dated) index?.keys?.getOrNull(position) else items.getOrNull(position)?.key
+                }
+                nextIndex = lastVisible + 1
+                if (keys.isNotEmpty()) extendSelection?.invoke(keys)
+            }
+        }
+    }
+    val selectTile: (Media) -> Unit = { media ->
+        scrollSelection = if (onExtendSelection != null && media.key !in selected) {
+            val visible = gridState.layoutInfo.visibleItemsInfo
+            visible.firstOrNull { it.key == media.key }?.let {
+                ScrollSelection(media.key, it.index, visible.last().index)
+            }
+        } else null
+        onSelect(media)
+    }
+    val clickTile: (Media) -> Unit = { media ->
+        scrollSelection = null
+        onClick(media)
+    }
+    val zoomOut by rememberUpdatedState(onZoomOut)
+    val zoomGesture = if (onZoomOut == null) Modifier else Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var scale = 1f
+            do {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.changes.count { it.pressed } < 2) scale = 1f
+                else {
+                    scale *= event.calculateZoom()
+                    if (scale < .8f) {
+                        event.changes.forEach { it.consume() }
+                        zoomOut?.invoke()
+                        break
+                    }
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+    val gridModifier = Modifier.fillMaxSize().then(zoomGesture).photosScrollFrameRate(isHome, gridState)
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns=GridCells.Fixed(columns),state=gridState,modifier=gridModifier,contentPadding=PaddingValues(start=12.dp,end=12.dp,bottom=24.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             if (dated) {
@@ -121,13 +209,13 @@ private data class TimelineEntries(
                         Text(day, Modifier.padding(top=22.dp,bottom=12.dp,start=3.dp),
                             style=MaterialTheme.typography.labelLarge, color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    mediaTiles(group, selected, favorites, onClick, onSelect)
+                    mediaTiles(group, selected, favorites, clickTile, selectTile)
                 }
             } else {
-                mediaTiles(items, selected, favorites, onClick, onSelect)
+                mediaTiles(items, selected, favorites, clickTile, selectTile)
             }
         }
-        if (index != null) TimelineScrollHandle(gridState, index.months, index.lastIndex)
+        if (index != null) TimelineScrollHandle(gridState, index.months, index.keys.lastIndex) { scrollSelection = null }
     }
 }
 

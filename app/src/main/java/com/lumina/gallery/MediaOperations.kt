@@ -30,6 +30,9 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+internal const val RECOVERED_MEDIA_FOLDER = "Revovered Media"
+internal const val RECOVERED_MEDIA_PATH = "DCIM/$RECOVERED_MEDIA_FOLDER/"
+
 data class PhotoEdit(
     val angle: Float = 0f,
     val crop: Float = 1f,
@@ -120,15 +123,9 @@ object MediaOperations {
         }.also { (context.applicationContext as LuminaApplication).database.edit(media.key,it.toString(),"photo export") } }
         finally { output.recycle(); source.recycle() }
     }
-    suspend fun publish(context: Context, video: Boolean, name: String, mime: String, write: suspend (OutputStream)->Unit): Uri = withContext(Dispatchers.IO) {
-        val resolver=context.contentResolver
-        val collection=if(video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-        val uri=resolver.insert(collection,ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME,name); put(MediaStore.MediaColumns.MIME_TYPE,mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH,if(video) "Movies/Lumina" else "Pictures/Lumina")
-            put(MediaStore.MediaColumns.IS_PENDING,1)
-        }) ?: error("Unable to create export; check storage")
-        try {
+    suspend fun publish(context: Context, video: Boolean, name: String, mime: String, write: suspend (OutputStream)->Unit): Uri =
+        publishPending(context, video, name, mime) { uri ->
+            val resolver = context.contentResolver
             resolver.openOutputStream(uri,"w")!!.use { write(it); it.flush() }
             currentCoroutineContext().ensureActive()
             resolver.openFileDescriptor(uri,"r")!!.use { check(it.statSize>0) { "Export was empty" } }
@@ -142,9 +139,43 @@ object MediaOperations {
                 resolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it,null,bounds) }
                 check(bounds.outWidth>0 && bounds.outHeight>0) { "Exported image could not be verified" }
             }
+        }
+
+    internal suspend fun publishVerifiedOriginal(
+        context: Context, video: Boolean, name: String, mime: String, dateTaken: Long,
+        source: () -> InputStream, progress: (Long) -> Unit
+    ): Uri = publishPending(context, video, name, mime, dateTaken, relativePath = RECOVERED_MEDIA_PATH) { uri ->
+        val resolver = context.contentResolver
+        val count = copyVerified(source,
+            { resolver.openOutputStream(uri, "wt") ?: error("Unable to write recovered file") },
+            { resolver.openInputStream(uri) ?: error("Unable to verify recovered file") }, progress)
+        check(count > 0) { "Recovered file was empty" }
+        progress(count)
+    }
+
+    private suspend fun publishPending(
+        context: Context, video: Boolean, name: String, mime: String, dateTaken: Long? = null,
+        relativePath: String = if (video) "Movies/Lumina" else "Pictures/Lumina",
+        writeAndVerify: suspend (Uri) -> Unit
+    ): Uri = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        val uri = resolver.insert(collection, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+            dateTaken?.takeIf { it > 0 }?.let { put(MediaStore.MediaColumns.DATE_TAKEN, it) }
+        }) ?: error("Unable to create export; check storage")
+        try {
+            writeAndVerify(uri)
+            currentCoroutineContext().ensureActive()
             check(resolver.update(uri,ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING,0) },null,null)==1)
             uri
-        } catch(e: Exception) { resolver.delete(uri,null,null); throw e }
+        } catch (e: Exception) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
     }
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     suspend fun trim(context: Context, media: Media, start: Long, end: Long, progress: (Int)->Unit = {}): Uri {

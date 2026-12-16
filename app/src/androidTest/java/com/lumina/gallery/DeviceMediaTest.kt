@@ -46,6 +46,58 @@ class DeviceMediaTest {
         return MediaRepository(context).external(uri).copy(width=800,height=600)
     }
     @After fun cleanUp() { created.forEach { context.contentResolver.delete(it,null,null) } }
+    @Test fun recoveredPhotosAndVideosPublishToTheSameFolder() = runBlocking {
+        val photo = photo()
+        val photoBytes = context.contentResolver.openInputStream(photo.uri)!!.use { it.readBytes() }
+        val clip = InstrumentationRegistry.getInstrumentation().context.assets.open("test-video.mp4").use { it.readBytes() }
+        for ((mime, bytes) in listOf("image/jpeg" to photoBytes, "video/mp4" to clip)) {
+            val extension = if (mime.startsWith("video/")) "mp4" else "jpg"
+            val uri = MediaOperations.publishVerifiedOriginal(
+                context, mime.startsWith("video/"), "Lumina_recovered_test_${UUID.randomUUID()}.$extension",
+                mime, System.currentTimeMillis(), source = { bytes.inputStream() }, progress = {}
+            ).also { created += it }
+            val columns = arrayOf(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.provider.MediaStore.MediaColumns.IS_PENDING)
+            context.contentResolver.query(uri, columns, null, null, null)!!.use {
+                assertTrue(it.moveToFirst())
+                assertEquals("DCIM/Revovered Media/", it.getString(0))
+                assertEquals(0, it.getInt(1))
+            }
+            context.contentResolver.openInputStream(uri)!!.use { assertArrayEquals(bytes, it.readBytes()) }
+        }
+    }
+    @Test fun identicalFilesAreGroupedAndChangedCopiesAreExcludedOnRecheck() = runBlocking {
+        val original = photo()
+        val bytes = context.contentResolver.openInputStream(original.uri)!!.use { it.readBytes() }
+        suspend fun publishCopy(contents: ByteArray): Media {
+            val uri = MediaOperations.publish(context, false, "Lumina_duplicate_test_${UUID.randomUUID()}.jpg", "image/jpeg") {
+                it.write(contents)
+            }.also { created += it }
+            return MediaRepository(context).external(uri)
+        }
+        val exactCopy = publishCopy(bytes)
+        val changedBytes = bytes.copyOf().apply { this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte() }
+        val different = publishCopy(changedBytes)
+        val finder = DuplicateFinder(context.contentResolver)
+        assertEquals(listOf(listOf(original, exactCopy)), finder.scan(listOf(original, exactCopy, different)) { _, _ -> }.groups)
+        val plan = listOf(original to listOf(exactCopy, different))
+        assertEquals(listOf(exactCopy), finder.verifiedCopies(plan))
+        context.contentResolver.openOutputStream(exactCopy.uri, "wt")!!.use { it.write(changedBytes) }
+        assertTrue(finder.verifiedCopies(plan).isEmpty())
+    }
+
+    @Test fun libraryFiltersCombineDateFolderSizeAndType() {
+        val day = java.time.LocalDate.of(2026, 4, 3).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val video = Media("video", Uri.EMPTY, "Clip", "video/mp4", day, size = 160 * MB, folder = "Download/Clips/")
+        val items = listOf(video, video.copy(key = "small", size = 10 * MB), video.copy(key = "other", folder = "Movies/"),
+            video.copy(key = "photo", mime = "image/jpeg"), video.copy(key = "later", date = day + 86_400_000))
+        val found = LibraryFilter.apply(items, "clip", Kind.VIDEO, Order.SIZE, emptyMap(), emptyMap(),
+            "2026-04-03", "2026-04-03", "Download", 100 * MB, 200 * MB)
+        assertEquals(listOf(video), found)
+        assertTrue(CleanupCategory.LARGE_VIDEOS.matches(video, day))
+        assertTrue(CleanupCategory.DOWNLOADS.matches(video, day))
+        assertFalse(CleanupCategory.OLD_SCREENSHOTS.matches(video, day))
+    }
+
     @Test fun photoExportKeepsSourceAndProducesAnIndependentRotatedCrop() = runBlocking {
         val media=photo(); val original=hash(media.uri)
         val output=MediaOperations.savePhoto(context,media,PhotoEdit(angle=90f,crop=.5f,enhance=true)).also { created+=it }
