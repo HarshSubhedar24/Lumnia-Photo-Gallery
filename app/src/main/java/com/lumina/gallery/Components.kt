@@ -1,5 +1,6 @@
 package com.lumina.gallery
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -18,6 +19,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -26,6 +28,17 @@ import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun <T> prepareMedia(vararg inputs: Any?, prepare: () -> T): T? {
+    val result = remember(*inputs) { mutableStateOf<T?>(null) }
+    LaunchedEffect(result) {
+        result.value = withContext(Dispatchers.Default) { prepare() }
+    }
+    return result.value
+}
 
 @Composable fun ActionIcon(icon: ImageVector, label: String, enabled: Boolean = true, onClick: ()->Unit) {
     IconButton(onClick=onClick,enabled=enabled) { Icon(icon,label) }
@@ -41,6 +54,8 @@ import coil.request.ImageRequest
         if(action!=null) { Spacer(Modifier.height(24.dp)); Button(onClick=onAction) { Text(action) } }
     }
 }
+private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
+
 @Composable fun MediaThumbnail(media: Media, modifier: Modifier = Modifier, selected: Boolean = false, favorite: Boolean = false, onClick: ()->Unit, onLongClick: ()->Unit = onClick) {
     val context = LocalContext.current
     val request = remember(context, media.uri, media.video, media.vault, media.modified) {
@@ -55,21 +70,21 @@ import coil.request.ImageRequest
             .diskCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .memoryCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .crossfade(false)
-            .size(360)
+            .fetcherDispatcher(thumbnailDispatcher)
+            .decoderDispatcher(thumbnailDispatcher)
             .build()
     }
-    var loaded by remember(request) { mutableStateOf(false) }
-    var failed by remember(request) { mutableStateOf(false) }
+    var preview by remember(request) { mutableStateOf<Boolean?>(null) }
     Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(role=androidx.compose.ui.semantics.Role.Button,onClick=onClick,onLongClickLabel="Select item",onLongClick=onLongClick)) {
-        AsyncImage(model = request, contentDescription = if (loaded) media.name else null,
+        AsyncImage(model = request, contentDescription = if (preview == true) media.name else null,
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
-            onSuccess = { loaded = true; failed = false }, onError = { loaded = false; failed = true })
-        if (failed) {
+            onSuccess = { preview = true }, onError = { preview = false })
+        if (preview == false) {
             Column(Modifier.align(Alignment.Center).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.BrokenImage, "Preview unavailable")
                 Text(media.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
             }
-        } else if (!loaded) {
+        } else if (preview == null) {
             Icon(Icons.Rounded.Image, null, Modifier.align(Alignment.Center), tint = MaterialTheme.colorScheme.outline.copy(alpha = .4f))
         }
         if(media.video) Surface(Modifier.align(Alignment.BottomEnd).padding(5.dp),color=androidx.compose.ui.graphics.Color.Black.copy(alpha=.6f),shape=RoundedCornerShape(4.dp)) {
@@ -79,38 +94,66 @@ import coil.request.ImageRequest
         if(selected) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha=.25f))); Icon(Icons.Rounded.CheckCircle,"Selected",Modifier.align(Alignment.TopEnd).padding(7.dp),tint=MaterialTheme.colorScheme.primary) }
     }
 }
-@Composable fun MediaGrid(items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean, columns: Int = 3, onClick: (Media)->Unit, onSelect: (Media)->Unit) {
-    val gridState=rememberLazyGridState()
-    val view = LocalView.current
-    LaunchedEffect(gridState, view) {
-        val previousRate = view.requestedFrameRate
-        try {
-            snapshotFlow { gridState.isScrollInProgress }.collect { scrolling ->
-                if (scrolling) {
-                    val display = view.display
-                    val mode = display?.mode
-                    val highestRate = display?.supportedModes?.filter {
-                        mode != null && it.physicalWidth == mode.physicalWidth && it.physicalHeight == mode.physicalHeight
-                    }?.maxOfOrNull { it.refreshRate }
-                    view.requestedFrameRate = highestRate ?: android.view.View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
-                } else {
-                    view.requestedFrameRate = previousRate
-                }
-            }
-        } finally {
-            view.requestedFrameRate = previousRate
+private data class TimelineEntries(
+    val groups: Map<String, List<Media>>,
+    val months: List<TimelineMonth>,
+    val lastIndex: Int
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable fun MediaGrid(items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean, columns: Int = 3, isHome: Boolean = false, onClick: (Media)->Unit, onSelect: (Media)->Unit) {
+    val prefetch = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 2) }
+    val gridState = rememberLazyGridState(prefetchStrategy = prefetch)
+    val timeline = remember(items, dated) { mutableStateOf<TimelineEntries?>(null) }
+    LaunchedEffect(timeline) {
+        if (dated) timeline.value = withContext(Dispatchers.Default) {
+            val groups = items.groupBy { it.day }
+            TimelineEntries(groups, timelineMonths(groups.values), items.size + groups.size - 1)
         }
     }
-    val dayGroups = remember(items, dated) { if (dated) items.groupBy { it.day } else emptyMap() }
-    val months = remember(dayGroups) { timelineMonths(dayGroups.values) }
+    val index = timeline.value
+    val gridModifier = Modifier.fillMaxSize().photosScrollFrameRate(isHome, gridState)
     Box(Modifier.fillMaxSize()) {
-        LazyVerticalGrid(columns=GridCells.Fixed(columns),state=gridState,modifier=Modifier.fillMaxSize(),contentPadding=PaddingValues(start=12.dp,end=12.dp,bottom=24.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
-            if(dated) dayGroups.forEach { (day,group) ->
-                item(key="date:$day",span={ GridItemSpan(maxLineSpan) },contentType="date") { Text(day,Modifier.padding(top=22.dp,bottom=12.dp,start=3.dp),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.onSurfaceVariant) }
-                items(group,key={ it.key },contentType={ "thumbnail" }) { media -> MediaThumbnail(media,Modifier.aspectRatio(1f),media.key in selected,media.key in favorites,onClick={ onClick(media) },onLongClick={ onSelect(media) }) }
-            } else items(items,key={ it.key },contentType={ "thumbnail" }) { media -> MediaThumbnail(media,Modifier.aspectRatio(1f),media.key in selected,media.key in favorites,onClick={ onClick(media) },onLongClick={ onSelect(media) }) }
+        LazyVerticalGrid(columns=GridCells.Fixed(columns),state=gridState,modifier=gridModifier,contentPadding=PaddingValues(start=12.dp,end=12.dp,bottom=24.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
+            if (dated) {
+                index?.groups?.forEach { (day, group) ->
+                    item(key = "date:$day", span = { GridItemSpan(maxLineSpan) }, contentType = "date") {
+                        Text(day, Modifier.padding(top=22.dp,bottom=12.dp,start=3.dp),
+                            style=MaterialTheme.typography.labelLarge, color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    mediaTiles(group, selected, favorites, onClick, onSelect)
+                }
+            } else {
+                mediaTiles(items, selected, favorites, onClick, onSelect)
+            }
         }
-        if (dated) TimelineScrollHandle(gridState, months)
+        if (index != null) TimelineScrollHandle(gridState, index.months, index.lastIndex)
+    }
+}
+
+@Composable
+private fun Modifier.photosScrollFrameRate(isHome: Boolean, grid: LazyGridState): Modifier {
+    if (!isHome || !grid.isScrollInProgress) return this
+    val display = LocalView.current.display ?: return this
+    val active = display.mode
+    val rates = display.supportedModes.filter {
+        it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight
+    }
+    val preferred = rates.firstOrNull { kotlin.math.abs(it.refreshRate - 120f) < 1f }
+        ?: rates.firstOrNull { kotlin.math.abs(it.refreshRate - 90f) < 1f }
+    return preferredFrameRate(preferred?.refreshRate ?: 0f)
+}
+
+private fun LazyGridScope.mediaTiles(
+    media: List<Media>,
+    selected: Set<String>,
+    favorites: Set<String>,
+    onClick: (Media) -> Unit,
+    onSelect: (Media) -> Unit
+) {
+    items(media, key = { it.key }, contentType = { "thumbnail" }) { item ->
+        MediaThumbnail(item, Modifier.aspectRatio(1f), item.key in selected, item.key in favorites,
+            onClick = { onClick(item) }, onLongClick = { onSelect(item) })
     }
 }
 @Composable fun SettingRow(icon: ImageVector, title: String, subtitle: String, trailing: @Composable (() -> Unit)? = null, onClick: ()->Unit) {

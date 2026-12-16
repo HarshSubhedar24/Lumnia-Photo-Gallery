@@ -71,11 +71,16 @@ class LuminaUiTest {
         ui.waitUntil(20_000) { ui.onAllNodesWithText("Your moments.").fetchSemanticsNodes().isNotEmpty() }
         ui.waitUntil(20_000) { ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).fetchSemanticsNodes().size==6 }
         ui.waitForIdle(); screenshot("gallery")
+        checkSearchStorage()
         ui.onNodeWithText("Albums").performClick(); ui.onNodeWithText("Favorites").assertExists(); screenshot("albums")
         ui.onNodeWithText("Photos").performClick()
         ui.onNodeWithContentDescription("Refresh library").performClick()
         ui.waitUntil(15_000) { ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).fetchSemanticsNodes().isNotEmpty() }
         ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).onFirst().performClick()
+        ui.onNodeWithContentDescription("Start slideshow").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Media options").performClick()
+        ui.onNodeWithText("Start slideshow").performClick()
+        ui.onNodeWithText("Pause slideshow").performClick()
         ui.onNodeWithContentDescription("Details").performClick(); ui.onNodeWithText("Media details").assertExists()
         ui.onNodeWithText("Done").performClick()
         ui.onNodeWithContentDescription("Close viewer").performClick()
@@ -183,7 +188,7 @@ class LuminaUiTest {
         trashShortcut.performClick()
         clickSystemConfirmation("Allow")
         ui.waitUntil(15_000) { runBlocking { MediaRepository(context).load(true).any { it.name == cameraPhoto } } }
-        ui.onNodeWithContentDescription(cameraPhoto).assertDoesNotExist()
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isEmpty() }
     }
 
     private fun clickSystemConfirmation(label: String) {
@@ -296,6 +301,130 @@ class LuminaUiTest {
         ui.onNodeWithText("Trim video").performClick()
         ui.runOnIdle { assertEquals("edit", chosenAction) }
     }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun viewerAutoplaysAfterOpeningAndSwipingAndKeepsMuteBesideSettings() {
+        val videos = runBlocking {
+            List(2) { index ->
+                val name = "Lumina_autoplay_${index}_${UUID.randomUUID()}.mp4"
+                val uri = MediaOperations.publish(context, true, name, "video/mp4") { output ->
+                    instrumentation.context.assets.open("test-video.mp4").use { it.copyTo(output) }
+                }
+                created += uri
+                MediaRepository(context).external(uri)
+            }
+        }
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LuminaTheme {
+                    ViewerScreen(videos, videos.first(), emptySet(), onClose = {}) { _, _ -> }
+                }
+            }
+        }
+
+        fun settingsButton(): android.view.View? =
+            android.view.inspector.WindowInspector.getGlobalWindowViews().firstNotNullOfOrNull {
+                it.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_settings)
+            }
+
+        fun activePlayer(): androidx.media3.common.Player? =
+            generateSequence(settingsButton()) { it.parent as? android.view.View }
+                .filterIsInstance<androidx.media3.ui.PlayerView>().firstOrNull()?.player
+
+        fun awaitPlayback(video: Media) {
+            ui.waitUntil(10_000) {
+                ui.runOnIdle {
+                    val player = activePlayer()
+                    player != null && player.currentMediaItem?.localConfiguration?.uri == video.uri && player.isPlaying
+                }
+            }
+        }
+
+        awaitPlayback(videos[0])
+        ui.runOnIdle {
+            val settings = checkNotNull(settingsButton())
+            val controls = settings.parent as android.widget.LinearLayout
+            val volume = controls.getChildAt(controls.indexOfChild(settings) - 1)
+            assertEquals("Mute", volume.contentDescription.toString())
+            assertTrue(volume.performClick())
+        }
+        ui.runOnIdle { assertEquals(0f, checkNotNull(activePlayer()).volume, 0f) }
+
+        ui.onNode(isRoot() and hasAnyDescendant(hasContentDescription("Close viewer"))).performTouchInput {
+            val y = height * .35f
+            swipe(Offset(width * .84f, y), Offset(width * .16f, y), durationMillis = 300)
+        }
+        awaitPlayback(videos[1])
+        ui.runOnIdle { assertEquals(0f, checkNotNull(activePlayer()).volume, 0f) }
+    }
+
+    private fun checkSearchStorage() {
+        ui.onNodeWithText("Search").performClick()
+        val usage = ui.onNode(hasText(" used", substring = true) and hasText(" of ", substring = true))
+        ui.waitUntil(10_000) { ui.onAllNodes(hasText(" used", substring = true)).fetchSemanticsNodes().isNotEmpty() }
+        usage.assertIsDisplayed()
+        ui.onNode(hasSetTextAction()).performTextReplacement("Lumina_scene")
+        ui.onNodeWithText("Device storage").assertDoesNotExist()
+        ui.onNodeWithText("Manage storage").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Clear search").performClick()
+        ui.onNodeWithText("Manage storage").performClick()
+        listOf("Total", "Used", "Available").forEach { ui.onNodeWithText(it).assertIsDisplayed() }
+        ui.onNodeWithText("Open Android storage settings").performClick()
+        ui.waitUntil(10_000) {
+            instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == "com.android.settings"
+        }
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        ui.waitUntil(10_000) {
+            instrumentation.uiAutomation.rootInActiveWindow?.packageName?.toString() == context.packageName
+        }
+        ui.onNodeWithText("Available").assertIsDisplayed()
+        instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+        ui.onNodeWithText("Manage storage").assertIsDisplayed()
+        usage.assertIsDisplayed()
+    }
+
+    @Test fun storageCardStaysReadableAcrossThemesAndFontSizes() {
+        val largeDarkLayout = androidx.compose.runtime.mutableStateOf(false)
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent {
+                LuminaTheme {
+                    val choice = LocalThemeChoice.current
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    val large = largeDarkLayout.value
+                    androidx.compose.runtime.SideEffect { choice.value = if (large) "Dark" else "Light" }
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, if (large) 2f else 1f)
+                    ) {
+                        androidx.compose.material3.Surface {
+                            SearchStorageCard(
+                                DeviceStorageState.Available(256_000_000_000, 173_600_000_000),
+                                onOpenSettings = { false }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val title = ui.onNodeWithText("Device storage")
+        val usage = ui.onNodeWithText(" used", substring = true)
+        val button = ui.onNodeWithText("Manage storage")
+        title.assertIsDisplayed()
+        usage.assertIsDisplayed()
+        button.assertIsDisplayed()
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.left > usage.fetchSemanticsNode().boundsInRoot.right)
+        screenshot("storage-light")
+
+        ui.runOnIdle { largeDarkLayout.value = true }
+        title.assertIsDisplayed()
+        usage.assertIsDisplayed()
+        button.assertIsDisplayed()
+        assertTrue(button.fetchSemanticsNode().boundsInRoot.top >= usage.fetchSemanticsNode().boundsInRoot.bottom)
+        screenshot("storage-dark-large-text")
+        button.performClick()
+        ui.onNodeWithText("Open Android storage settings").assertIsDisplayed().performClick()
+        ui.onNodeWithText("Android storage settings couldn’t be opened on this device.").assertIsDisplayed()
+    }
+
     private fun screenshot(name: String) {
         val directory=context.getExternalFilesDir("test-evidence")!!.apply { mkdirs() }
         ui.onRoot().captureToImage().asAndroidBitmap().let { bitmap -> directory.resolve("$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG,100,it) } }

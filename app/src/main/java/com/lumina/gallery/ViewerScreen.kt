@@ -1,6 +1,8 @@
 package com.lumina.gallery
 
-import android.view.ViewGroup
+import android.content.Context
+import android.widget.ImageButton
+import android.widget.LinearLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.*
@@ -31,6 +33,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.R as Media3Ui
 import coil.compose.SubcomposeAsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -42,6 +45,7 @@ import kotlinx.coroutines.launch
     val pager=rememberPagerState(initialPage=items.indexOfFirst { it.key==initial.key }.coerceAtLeast(0),pageCount={ items.size })
     val scope=rememberCoroutineScope(); val app=LuminaApplication.instance
     val positions=remember { mutableMapOf<String,Long>() }
+    val videoMuted = remember { mutableStateOf(false) }
     var chrome by remember { mutableStateOf(true) }
     var menu by remember { mutableStateOf(false) }
     var slideshow by remember { mutableStateOf(false) }
@@ -66,7 +70,7 @@ import kotlinx.coroutines.launch
                 val item=items[index]
                 if (item.video) {
                     Box(Modifier.fillMaxSize().navigationBarsPadding()) {
-                        VideoPlayer(item, index == pager.currentPage, positions)
+                        VideoPlayer(item, index == pager.settledPage, positions, autoPlay = true, muted = videoMuted)
                     }
                 } else ZoomImage(item) { chrome = !chrome }
             }
@@ -76,7 +80,6 @@ import kotlinx.coroutines.launch
                         CompositionLocalProvider(LocalContentColor provides Color.White) {
                             ActionIcon(Icons.Rounded.ArrowBack,"Close viewer",onClick=onClose)
                             Column(Modifier.weight(1f)) { Text(media.name,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall,color=Color.White); Text("${pager.currentPage+1} / ${items.size}",style=MaterialTheme.typography.bodySmall,color=Color.LightGray) }
-                            if(!media.vault) ActionIcon(if(slideshow) Icons.Rounded.Pause else Icons.Rounded.Slideshow,if(slideshow) "Pause slideshow" else "Start slideshow") { slideshow=!slideshow }
                             Box {
                                 ActionIcon(Icons.Rounded.MoreVert,"Media options") { menu=true }
                                 DropdownMenu(menu,{ menu=false }) {
@@ -98,6 +101,15 @@ import kotlinx.coroutines.launch
                                             if (key == "edit" || key == "trash" || key == "delete") slideshow = false
                                             onAction(key, media)
                                         })
+                                    }
+                                    if (!media.vault && !media.video) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (slideshow) "Pause slideshow" else "Start slideshow") },
+                                            onClick = {
+                                                menu = false
+                                                slideshow = !slideshow
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -156,30 +168,80 @@ import kotlinx.coroutines.launch
     }
 }
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable fun VideoPlayer(media: Media,active: Boolean,positions: MutableMap<String,Long> = remember { mutableMapOf() },clipStart: Long = 0,clipEnd: Long = 0) {
+@Composable fun VideoPlayer(
+    media: Media,
+    active: Boolean,
+    positions: MutableMap<String, Long> = remember { mutableMapOf() },
+    clipStart: Long = 0,
+    clipEnd: Long = 0,
+    autoPlay: Boolean = false,
+    muted: MutableState<Boolean> = remember { mutableStateOf(false) }
+) {
     val context=LocalContext.current; val lifecycle=LocalLifecycleOwner.current.lifecycle
     var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(lifecycle) {
         val observer=LifecycleEventObserver { _,event -> if(event==Lifecycle.Event.ON_STOP) foreground=false else if(event==Lifecycle.Event.ON_START) foreground=true }
         lifecycle.addObserver(observer); onDispose { lifecycle.removeObserver(observer) }
     }
-    var muted by remember { mutableStateOf(false) }; var error by remember { mutableStateOf<String?>(null) }
+    var shouldPlay by remember(media.key, active, clipStart, clipEnd, autoPlay) { mutableStateOf(autoPlay) }
     if(active && foreground) {
-        val player=remember(media.key,foreground,active,clipStart,clipEnd) { ExoPlayer.Builder(context).build().apply {
-            val item=MediaItem.Builder().setUri(media.uri).apply {
-                if(clipEnd>clipStart) setClippingConfiguration(MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clipStart).setEndPositionMs(clipEnd).build())
-            }.build()
-            setMediaItem(item); seekTo(if(clipEnd>0) 0 else positions[media.key] ?: 0); prepare(); playWhenReady=false
-        } }
+        val player = remember(media.key, media.uri, clipStart, clipEnd) {
+            ExoPlayer.Builder(context).build().apply {
+                val item = MediaItem.Builder().setUri(media.uri).apply {
+                    if (clipEnd > clipStart) setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder().setStartPositionMs(clipStart).setEndPositionMs(clipEnd).build()
+                    )
+                }.build()
+                setMediaItem(item)
+                seekTo(if (clipEnd > 0) 0 else positions[media.key] ?: 0)
+                volume = if (muted.value) 0f else 1f
+                playWhenReady = shouldPlay
+                prepare()
+            }
+        }
+        var error by remember(player) { mutableStateOf<String?>(null) }
         DisposableEffect(player) {
             val listener=object: Player.Listener { override fun onPlayerError(e: PlaybackException) { error="Playback unavailable: ${e.errorCodeName}" } }
             player.addListener(listener)
-            onDispose { positions[media.key]=player.currentPosition; player.removeListener(listener); player.release() }
+            onDispose {
+                shouldPlay = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+                positions[media.key] = if (player.playbackState == Player.STATE_ENDED) 0 else player.currentPosition
+                player.removeListener(listener)
+                player.release()
+            }
         }
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-            AndroidView(factory={ PlayerView(it).apply { this.player=player; layoutParams=ViewGroup.LayoutParams(-1,-1); useController=true; setShowNextButton(false); setShowPreviousButton(false) } },update={ it.player=player },modifier=Modifier.fillMaxSize())
-            TextButton(onClick={ muted=!muted; player.volume=if(muted) 0f else 1f },modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top=64.dp)) { Icon(if(muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,if(muted) "Unmute" else "Mute",tint=Color.White) }
+            AndroidView(
+                factory = { VideoControlsView(it) { muted.value = !muted.value } },
+                modifier = Modifier.fillMaxSize(),
+                onRelease = { it.player = null },
+                update = {
+                    it.player = player
+                    it.updateVolume(muted.value)
+                }
+            )
             error?.let { Text(it,Modifier.background(Color.Black.copy(alpha=.8f)).padding(20.dp),color=Color.White) }
         }
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private class VideoControlsView(context: Context, toggleMute: () -> Unit) : PlayerView(context) {
+    private val volumeButton = ImageButton(context, null, 0, Media3Ui.style.ExoStyledControls_Button_Bottom)
+
+    init {
+        useController = true
+        setShowNextButton(false)
+        setShowPreviousButton(false)
+        val settings = findViewById<ImageButton>(Media3Ui.id.exo_settings)
+        val controls = settings.parent as LinearLayout
+        controls.addView(volumeButton, controls.indexOfChild(settings), LinearLayout.LayoutParams(settings.layoutParams))
+        volumeButton.setOnClickListener { toggleMute() }
+    }
+
+    fun updateVolume(muted: Boolean) {
+        player?.volume = if (muted) 0f else 1f
+        volumeButton.setImageResource(if (muted) R.drawable.ic_video_muted else R.drawable.ic_video_volume)
+        volumeButton.contentDescription = context.getString(if (muted) R.string.video_unmute else R.string.video_mute)
     }
 }

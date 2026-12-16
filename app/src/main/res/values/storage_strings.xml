@@ -1,0 +1,12 @@
+<resources>
+    <string name="device_storage">Device storage</string>
+    <string name="storage_manage">Manage storage</string>
+    <string name="storage_used_of_total">%1$s of %2$s used</string>
+    <string name="storage_loading">Checking storage…</string>
+    <string name="storage_unavailable">Storage information is unavailable right now.</string>
+    <string name="storage_total">Total</string>
+    <string name="storage_used">Used</string>
+    <string name="storage_available">Available</string>
+    <string name="storage_open_settings">Open Android storage settings</string>
+    <string name="storage_settings_unavailable">Android storage settings couldn’t be opened on this device.</string>
+</resources>

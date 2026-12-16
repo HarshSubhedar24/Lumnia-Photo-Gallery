@@ -47,21 +47,31 @@ internal fun timelineMonths(groups: Collection<List<Media>>): List<TimelineMonth
 }
 
 @Composable
-internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<TimelineMonth>) {
-    if (months.isEmpty() || (!grid.canScrollBackward && !grid.canScrollForward)) return
+internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<TimelineMonth>, lastIndex: Int) {
+    val canScroll by remember(grid) { derivedStateOf { grid.canScrollBackward || grid.canScrollForward } }
+    if (months.isEmpty() || !canScroll || lastIndex <= 0) return
 
-    val lastIndex = (grid.layoutInfo.totalItemsCount - 1).coerceAtLeast(1)
-    val firstIndex = grid.firstVisibleItemIndex
-    val scrollFraction = when {
+    fun scrollFraction(): Float = when {
         !grid.canScrollBackward -> 0f
         !grid.canScrollForward -> 1f
-        else -> firstIndex.toFloat() / lastIndex
+        else -> grid.firstVisibleItemIndex.toFloat() / lastIndex
     }
-    var dragFraction by remember { mutableStateOf<Float?>(null) }
+    val drag = remember { mutableStateOf<Float?>(null) }
+    var dragFraction by drag
+    val dragging by remember { derivedStateOf { drag.value != null } }
+    val monthIndex by remember(grid, months, lastIndex) {
+        derivedStateOf {
+            val index = drag.value?.let { (it * lastIndex).roundToInt() } ?: grid.firstVisibleItemIndex
+            val match = months.binarySearchBy(index) { it.firstIndex }
+            if (match >= 0) match else (-match - 2).coerceAtLeast(0)
+        }
+    }
     var showMonth by remember { mutableStateOf(false) }
-    LaunchedEffect(grid.isScrollInProgress, firstIndex, dragFraction != null) {
-        if (grid.isScrollInProgress || firstIndex > 0 || dragFraction != null) showMonth = true
-        if (showMonth && dragFraction == null && !grid.isScrollInProgress) {
+    var monthJump by remember { mutableIntStateOf(0) }
+    val scrolling = grid.isScrollInProgress
+    LaunchedEffect(scrolling, dragging, monthJump) {
+        if (scrolling || dragging || monthJump != 0) showMonth = true
+        if (showMonth && !scrolling && !dragging) {
             delay(1100)
             showMonth = false
         }
@@ -69,23 +79,24 @@ internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<Tim
 
     BoxWithConstraints(Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp)) {
         val travel = with(LocalDensity.current) { (maxHeight - 64.dp).toPx().coerceAtLeast(1f) }
-        val fraction = dragFraction ?: scrollFraction
-        val currentIndex = dragFraction?.let { (it * lastIndex).roundToInt() } ?: firstIndex
-        val monthIndex = months.indexOfLast { it.firstIndex <= currentIndex }.coerceAtLeast(0)
         val month = months[monthIndex]
         val colors = MaterialTheme.colorScheme
         val dragState = rememberDraggableState { delta ->
-            val next = ((dragFraction ?: scrollFraction) + delta / travel).coerceIn(0f, 1f)
+            val previous = dragFraction ?: scrollFraction()
+            val next = (previous + delta / travel).coerceIn(0f, 1f)
             dragFraction = next
-            grid.requestScrollToItem((next * lastIndex).roundToInt())
+            val index = (next * lastIndex).roundToInt()
+            if (index != (previous * lastIndex).roundToInt()) grid.requestScrollToItem(index)
         }
 
         Row(
-            Modifier.align(Alignment.TopEnd).offset { IntOffset(0, (travel * fraction).roundToInt()) },
+            Modifier.align(Alignment.TopEnd).offset {
+                IntOffset(0, (travel * (dragFraction ?: scrollFraction())).roundToInt())
+            },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (showMonth || dragFraction != null) {
+            if (showMonth || dragging) {
                 Text(
                     month.label,
                     Modifier.background(colors.inverseSurface, CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
@@ -97,15 +108,15 @@ internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<Tim
                 Modifier.width(48.dp).clip(CircleShape).background(colors.inverseSurface)
                     .semantics { stateDescription = month.label }
                     .draggable(dragState, Orientation.Vertical,
-                        onDragStarted = { dragFraction = scrollFraction },
+                        onDragStarted = { dragFraction = scrollFraction() },
                         onDragStopped = { dragFraction = null })
             ) {
                 Box(
                     Modifier.fillMaxWidth().height(32.dp)
                         .clickable(enabled = grid.canScrollBackward, role = Role.Button, onClickLabel = "Scroll up") {
-                            val target = if (firstIndex > month.firstIndex) month.firstIndex
+                            val target = if (grid.firstVisibleItemIndex > month.firstIndex) month.firstIndex
                                 else months.getOrNull(monthIndex - 1)?.firstIndex ?: 0
-                            showMonth = true
+                            monthJump++
                             grid.requestScrollToItem(target)
                         },
                     contentAlignment = Alignment.Center
@@ -113,7 +124,7 @@ internal fun BoxScope.TimelineScrollHandle(grid: LazyGridState, months: List<Tim
                 Box(
                     Modifier.fillMaxWidth().height(32.dp)
                         .clickable(enabled = grid.canScrollForward, role = Role.Button, onClickLabel = "Scroll down") {
-                            showMonth = true
+                            monthJump++
                             grid.requestScrollToItem(months.getOrNull(monthIndex + 1)?.firstIndex ?: lastIndex)
                         },
                     contentAlignment = Alignment.Center

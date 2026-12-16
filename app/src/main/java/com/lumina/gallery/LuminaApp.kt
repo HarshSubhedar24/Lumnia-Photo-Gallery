@@ -74,6 +74,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     var recentSearches by remember { mutableStateOf(runCatching { val array=org.json.JSONArray(app.preferences.getString("recent_searches","[]")); List(array.length()) { array.getString(it) } }.getOrDefault(emptyList<String>())) }
     val themeChoice=LocalThemeChoice.current
     val backgroundEpoch=activity.backgroundEpoch
+    val storageSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        vm.refreshStorage()
+    }
+    LaunchedEffect(page) { if (page == "Search") vm.refreshStorage() }
 
     fun runOperation(title: String, block: suspend ()->Unit) {
         if(operation?.isActive==true) return
@@ -185,29 +189,63 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     }
 
     val activeAlbum=state.albums.firstOrNull { it.id==albumId }
-    val publicItems=remember(state.items,state.hidden) { state.items.filter { "${it.volume}:${it.folder}" !in state.hidden } }
-    val screenshots = remember(publicItems) { publicItems.filter { it.screenshot } }
-    val camera = remember(publicItems) {
-        publicItems.filter { it.folder.trimEnd('/').substringAfterLast('/').equals("Camera", ignoreCase = true) }
+    val libraryItems = state.items
+    val hidden = state.hidden
+    val publicCatalog = prepareMedia(libraryItems, hidden) {
+        libraryItems.filter { "${it.volume}:${it.folder}" !in hidden }
     }
+    val publicItems = publicCatalog.orEmpty()
+    val isBuiltInAlbum = page == "Camera" || page == "Screenshots"
+    val camera = if (page == "Camera" || page == "Albums") prepareMedia(publicCatalog) {
+        publicItems.filter { it.folder.trimEnd('/').substringAfterLast('/').equals("Camera", ignoreCase = true) }
+    } else null
+    val screenshots = if (page == "Screenshots" || page == "Albums") prepareMedia(publicCatalog) {
+        publicItems.filter { it.screenshot }
+    } else null
     val builtInAlbum = when (page) {
         "Camera" -> camera
         "Screenshots" -> screenshots
         else -> null
     }
-    val albumNames=remember(state.albums) { buildMap<String,String> { state.albums.forEach { a -> a.keys.forEach { key -> put(key,get(key).orEmpty()+" "+a.name) } } } }
+    val albums = state.albums
+    val albumNames = prepareMedia(albums) {
+        buildMap<String, String> {
+            albums.forEach { album ->
+                album.keys.forEach { key -> put(key, get(key).orEmpty() + " " + album.name) }
+            }
+        }
+    }
+    val folderFilter = folder
+    val favoritesOnly = onlyFavorites
+    val favorites = state.favorites
     val base=builtInAlbum ?: when(page) {
+        "Camera", "Screenshots" -> null
         "Trash" -> state.trash
         "Vault" -> if(vaultUnlocked) vaultItems else emptyList()
-        else -> if (folder == null && activeAlbum == null && !onlyFavorites) publicItems else
-            remember(publicItems, folder, activeAlbum, onlyFavorites, state.favorites) {
-                publicItems.filter { (folder==null || "${it.volume}:${it.folder}"==folder) && (activeAlbum==null || it.key in activeAlbum.keys) && (!onlyFavorites || it.key in state.favorites) }
+        else -> if (folderFilter == null && activeAlbum == null && !favoritesOnly) publicCatalog else
+            prepareMedia(publicCatalog, folderFilter, activeAlbum, favoritesOnly, favorites) {
+                publicCatalog?.filter {
+                    (folderFilter == null || "${it.volume}:${it.folder}" == folderFilter) &&
+                        (activeAlbum == null || it.key in activeAlbum.keys) &&
+                        (!favoritesOnly || it.key in favorites)
+                }
             }
     }
-    val visible = builtInAlbum ?: remember(base,query,kind,order,state.tags,albumNames,startDate,endDate) {
-        LibraryFilter.apply(base,query,kind,order,state.tags,albumNames,startDate,endDate)
+    val searchQuery = query
+    val mediaKind = kind
+    val sortOrder = order
+    val tags = state.tags
+    val fromDate = startDate
+    val toDate = endDate
+    val filtered = if (isBuiltInAlbum) builtInAlbum else
+        prepareMedia(base, searchQuery, mediaKind, sortOrder, tags, albumNames, fromDate, toDate) {
+            if (base == null || albumNames == null) null
+            else LibraryFilter.apply(base, searchQuery, mediaKind, sortOrder, tags, albumNames, fromDate, toDate)
+        }
+    val visible = filtered.orEmpty()
+    val chosen = remember(base, selected) {
+        if (selected.isEmpty()) emptyList() else base.orEmpty().filter { it.key in selected }
     }
-    val chosen = remember(base, selected) { if (selected.isEmpty()) emptyList() else base.filter { it.key in selected } }
     LaunchedEffect(query,page) {
         if(page=="Search" && query.trim().length>1) {
             delay(1200)
@@ -258,7 +296,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         }
     }
     BackHandler(viewer==null && editor==null && (selected.isNotEmpty() || folder!=null || albumId!=null || onlyFavorites || page !in listOf("Photos","Albums","Search","More"))) {
-        if(selected.isNotEmpty()) selected=emptySet() else navigate(if(builtInAlbum!=null) "Albums" else "Photos")
+        if(selected.isNotEmpty()) selected=emptySet() else navigate(if(isBuiltInAlbum) "Albums" else "Photos")
     }
     if(!activity.appUnlocked) {
         Surface(Modifier.fillMaxSize()) { Box { EmptyState(Icons.Rounded.Lock,"Your memories, protected","Authenticate with your device screen lock to open Lumina.","Unlock Lumina") {
@@ -282,7 +320,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             Text(if(selected.isNotEmpty()) "${selected.size} selected" else if(title=="Photos") "Lumina" else title,fontWeight=FontWeight.Bold)
         } },navigationIcon={
             if(selected.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear selection") { selected=emptySet() }
-            else if(folder!=null || albumId!=null || onlyFavorites || builtInAlbum!=null || page in listOf("Trash","Vault")) ActionIcon(Icons.Rounded.ArrowBack,"Back") { navigate(if(builtInAlbum!=null) "Albums" else "Photos") }
+            else if(folder!=null || albumId!=null || onlyFavorites || isBuiltInAlbum || page in listOf("Trash","Vault")) ActionIcon(Icons.Rounded.ArrowBack,"Back") { navigate(if(isBuiltInAlbum) "Albums" else "Photos") }
         },actions={
             if(selected.isNotEmpty()) {
                 ActionIcon(Icons.Rounded.SelectAll,"Select all") { selected=visible.map { it.key }.toSet() }
@@ -307,7 +345,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     ActionIcon(Icons.Rounded.Sort,"Sort and filter") { showFilter=true }
                     ActionIcon(Icons.Rounded.Refresh,"Refresh library") { vm.refresh() }
                 }
-                if(builtInAlbum!=null) ActionIcon(Icons.Rounded.Refresh,"Refresh library") { vm.refresh() }
+                if(isBuiltInAlbum) ActionIcon(Icons.Rounded.Refresh,"Refresh library") { vm.refresh() }
                 if(page=="Vault" && vaultUnlocked) ActionIcon(Icons.Rounded.Lock,"Lock vault") { app.vault.lock(); vaultUnlocked=false; vaultItems=emptyList(); viewer=null }
             }
         })
@@ -324,12 +362,25 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     })
                 page=="Vault" && !vaultUnlocked -> EmptyState(Icons.Rounded.Lock,"Private vault",vaultError ?: "Encrypted on this device. Unlock with your fingerprint or device screen lock.","Unlock vault",::unlockVault)
                 !hasAccess && page!="Vault" -> OnboardingScreen(requestAccess)
-                page=="Albums" && folder==null && albumId==null && !onlyFavorites -> AlbumsScreen(publicItems,camera,screenshots,state.albums,state.favorites,
+                page=="Albums" && folder==null && albumId==null && !onlyFavorites -> AlbumsScreen(publicItems,camera.orEmpty(),screenshots.orEmpty(),state.albums,state.favorites,
                     onFolder={ folder=it },onAlbum={ albumId=it },onFavorites={ onlyFavorites=true },onCategory={ type -> page="Photos"; kind=type },onCamera={ navigate("Camera") },onScreenshots={ navigate("Screenshots") },onCreate={ createAlbum=true })
                 else -> Column(Modifier.fillMaxSize()) {
                     if(page=="Search") {
                         OutlinedTextField(query,{ query=it },Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),singleLine=true,shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                             placeholder={ Text("Names, tags, albums, dates…") },leadingIcon={ Icon(Icons.Rounded.Search,null) },trailingIcon={ if(query.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear search") { query="" } })
+                        if (query.isBlank()) {
+                            val storage by vm.storage.collectAsStateWithLifecycle()
+                            SearchStorageCard(storage, Modifier.padding(horizontal = 18.dp)) {
+                                try {
+                                    storageSettings.launch(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS))
+                                    true
+                                } catch (_: android.content.ActivityNotFoundException) {
+                                    false
+                                } catch (_: SecurityException) {
+                                    false
+                                }
+                            }
+                        }
                         Text("Try Camera, screenshots, 2026-12, or a tag",Modifier.padding(horizontal=22.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(query.isBlank()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=18.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             (recentSearches+listOf("Camera","Screenshots","Download")).distinct().take(8).forEach { suggestion -> SuggestionChip(onClick={ query=suggestion },label={ Text(suggestion) }) }
@@ -352,9 +403,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                         Kind.entries.take(3).forEach { type -> FilterChip(selected=kind==type,onClick={ kind=type },label={ Text(type.label) }) }
                     }
                     if(visible.isEmpty()) EmptyState(if(page=="Trash") Icons.Rounded.DeleteOutline else Icons.Rounded.PhotoLibrary,
-                        if(state.loading) "Finding your memories" else if(page=="Trash") "Trash is empty" else if(page=="Vault") "A space just for you" else if(page=="Screenshots") "No screenshots available" else if(page=="Camera") "No camera photos or videos available" else "No memories here yet",
+                        if(state.loading || filtered == null) "Finding your memories" else if(page=="Trash") "Trash is empty" else if(page=="Vault") "A space just for you" else if(page=="Screenshots") "No screenshots available" else if(page=="Camera") "No camera photos or videos available" else "No memories here yet",
                         if(page=="Vault") vaultError ?: "Select media in Photos, then choose Add to vault." else if(query.isNotBlank()) "Try another name, tag, album, or date." else "Photos and videos will appear here when available.")
-                    else PullToRefreshBox(isRefreshing=state.loading && page!="Vault",onRefresh={ if(page=="Vault") refreshVault() else vm.refresh() },modifier=Modifier.fillMaxSize()) { MediaGrid(visible,selected,state.favorites,builtInAlbum!=null || order in listOf(Order.NEWEST,Order.OLDEST),columns,
+                    else PullToRefreshBox(isRefreshing=state.loading && page!="Vault",onRefresh={ if(page=="Vault") refreshVault() else vm.refresh() },modifier=Modifier.fillMaxSize()) { MediaGrid(visible,selected,state.favorites,isBuiltInAlbum || order in listOf(Order.NEWEST,Order.OLDEST),columns,
+                        isHome=page=="Photos" && folder==null && albumId==null && !onlyFavorites,
                         onClick={ media -> if(selected.isNotEmpty()) selected=if(media.key in selected) selected-media.key else selected+media.key else if(page=="Trash") details=media else viewer=media },
                         onSelect={ media -> selected=if(media.key in selected) selected-media.key else selected+media.key }) }
                 }
