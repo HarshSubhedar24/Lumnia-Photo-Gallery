@@ -33,6 +33,10 @@ android {
         manifestPlaceholders["appLabel"] = "Lumina QA"
         matchingFallbacks += "debug"
     }
+    buildTypes.create("benchmark") {
+        initWith(buildTypes.getByName("release"))
+        matchingFallbacks += "release"
+    }
     testBuildType = "qa"
     testOptions { unitTests.isReturnDefaultValues = true }
     // Compose 1.9's bundled detector crashes in AGP 9.2's FIR frontend. All other lint checks stay enabled.

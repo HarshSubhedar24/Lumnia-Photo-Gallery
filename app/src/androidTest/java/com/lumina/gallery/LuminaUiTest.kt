@@ -217,7 +217,7 @@ class LuminaUiTest {
         ui.onNodeWithContentDescription(cameraPhoto).performTouchInput { longClick() }
         val trashShortcut = ui.onNodeWithContentDescription("Move selected items to Trash")
         val selectionMenu = ui.onNodeWithContentDescription("Selected media actions")
-        assertTrue(trashShortcut.fetchSemanticsNode().boundsInRoot.right <= selectionMenu.fetchSemanticsNode().boundsInRoot.left)
+        assertTrue(trashShortcut.fetchSemanticsNode().boundsInRoot.top > selectionMenu.fetchSemanticsNode().boundsInRoot.bottom)
         trashShortcut.performClick()
         clickSystemConfirmation("Deny")
         ui.onNodeWithText("1 selected").assertExists()
@@ -225,6 +225,13 @@ class LuminaUiTest {
         trashShortcut.performClick()
         clickSystemConfirmation("Allow")
         ui.waitUntil(15_000) { runBlocking { MediaRepository(context).load(true).any { it.name == cameraPhoto } } }
+        runBlocking {
+            val repository = MediaRepository(context)
+            val changed = repository.expandAliases(setOf(checkNotNull(StoreItem.from(cameraUri))))
+            val (active, trashed) = repository.loadChanges(changed)
+            assertTrue(active.none { it.name == cameraPhoto })
+            assertTrue(trashed.any { it.name == cameraPhoto })
+        }
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isEmpty() }
     }
 
@@ -437,6 +444,22 @@ class LuminaUiTest {
         ui.runOnIdle { assertEquals("edit", chosenAction) }
     }
 
+    @Test fun swipingUpInPhotoViewerShowsMediaDetails() {
+        val photo = Media("details-photo", Uri.EMPTY, "Details test photo", "image/jpeg",
+            1_700_000_000_000, size = 4096, width = 640, height = 480, folder = "Pictures/Test/")
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { LuminaTheme {
+                ViewerScreen(listOf(photo), photo, emptySet(), onClose = {}) { _, _ -> }
+            } }
+        }
+        ui.onNode(isRoot() and hasAnyDescendant(hasContentDescription("Close viewer"))).performTouchInput {
+            swipe(Offset(width * .45f, height * .72f), Offset(width * .45f, height * .31f), durationMillis = 450)
+        }
+        ui.onNodeWithText("Media details").assertIsDisplayed()
+        ui.onNodeWithText("640 × 480").assertIsDisplayed()
+        ui.onNodeWithText("Pictures/Test/").assertIsDisplayed()
+    }
+
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun viewerAutoplaysAfterOpeningAndSwipingAndKeepsMuteBesideSettings() {
         val videos = runBlocking {
@@ -491,6 +514,28 @@ class LuminaUiTest {
         }
         awaitPlayback(videos[1])
         ui.runOnIdle { assertEquals(0f, checkNotNull(activePlayer()).volume, 0f) }
+        val bar = ui.runOnIdle {
+            val view = generateSequence(settingsButton()) { it.parent as? android.view.View }
+                .filterIsInstance<androidx.media3.ui.PlayerView>().first()
+            view.player?.pause()
+            view.showController()
+            view.findViewById<android.view.View>(androidx.media3.ui.R.id.exo_progress)
+        }
+        val downTime = android.os.SystemClock.uptimeMillis()
+        fun touch(action: Int, fraction: Float) {
+            ui.runOnIdle {
+                val event = android.view.MotionEvent.obtain(downTime, android.os.SystemClock.uptimeMillis(),
+                    action, bar.width * fraction, bar.height / 2f, 0)
+                try { bar.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+        }
+        touch(android.view.MotionEvent.ACTION_DOWN, .35f)
+        touch(android.view.MotionEvent.ACTION_MOVE, .62f)
+        try {
+            ui.onNodeWithContentDescription("Seek preview").assertIsDisplayed()
+        } finally {
+            touch(android.view.MotionEvent.ACTION_CANCEL, .62f)
+        }
     }
 
     private fun checkSearchStorage() {

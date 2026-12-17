@@ -85,6 +85,21 @@ class DeviceMediaTest {
         assertTrue(finder.verifiedCopies(plan).isEmpty())
     }
 
+    @Test fun searchIndexMatchesExistingLibrarySearch() {
+        val media = listOf(
+            Media("a", Uri.EMPTY, "Portrait of Alice", "image/jpeg", 1, folder = "DCIM/Camera/"),
+            Media("b", Uri.EMPTY, "2026 trip", "video/mp4", 2, folder = "Movies/Downloads/"),
+            Media("c", Uri.EMPTY, "Screenshot", "image/png", 3, folder = "Pictures/")
+        )
+        val tags = mapOf("b" to "Summer vacation", "c" to "Receipt")
+        val albums = mapOf("a" to "Trip portraits")
+        val index = LibrarySearchIndex(media, tags, albums)
+        for (query in listOf("trai", "ALICE cam", "trip port", "rec", "of", "MP4 summer", "no match", "   ")) {
+            val expected = LibraryFilter.apply(media, query, Kind.ALL, Order.NEWEST, tags, albums).map { it.key }.toSet()
+            assertEquals(query, expected, index.matchingKeys(query) ?: media.map { it.key }.toSet())
+        }
+    }
+
     @Test fun libraryFiltersCombineDateFolderSizeAndType() {
         val day = java.time.LocalDate.of(2026, 4, 3).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         val video = Media("video", Uri.EMPTY, "Clip", "video/mp4", day, size = 160 * MB, folder = "Download/Clips/")
@@ -122,9 +137,14 @@ class DeviceMediaTest {
         val name="Test album ${UUID.randomUUID()}"; db.createAlbum(name); val album=db.albums().first { it.name==name }
         try {
             db.membership(album.id,listOf(media.key),true); db.favorite(listOf(media.key),true); db.tag(media.key,"test, violet")
+            db.setAlbumCover(album.id, media.key)
+            db.pinAlbum(album.id, true)
+            assertEquals(media.key, db.albums().single { it.id == album.id }.coverKey)
+            assertTrue(db.albums().single { it.id == album.id }.pinned)
             assertTrue(media.key in db.albums().first { it.id==album.id }.keys); assertTrue(media.key in db.favorites())
             assertEquals("test, violet",db.tags()[media.key]); db.membership(album.id,listOf(media.key),false)
             assertArrayEquals(original,hash(media.uri)); assertTrue(db.albums().first { it.id==album.id }.keys.isEmpty())
+            assertNull(db.albums().single { it.id == album.id }.coverKey)
         } finally { db.deleteAlbum(album.id); db.favorite(listOf(media.key),false); db.writableDatabase.delete("tags","media_key=?",arrayOf(media.key)) }
     }
     @Test fun videoTrimProducesPlayableCopyAndPreservesSource() = runBlocking {

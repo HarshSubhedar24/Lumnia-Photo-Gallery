@@ -1,8 +1,11 @@
-param([switch]$IncludeUi, [string]$TestClass, [switch]$CleanupOnly)
+param([switch]$IncludeUi, [string]$TestClass, [switch]$CleanupOnly, [string]$AdbPath)
 
 $ErrorActionPreference = 'Stop'
-$adb = Join-Path $env:LOCALAPPDATA 'Android/Sdk/platform-tools/adb.exe'
-if (-not (Test-Path $adb)) { $adb = 'adb' }
+$adb = $AdbPath
+if (!$adb) {
+    $adb = Join-Path $env:LOCALAPPDATA 'Android/Sdk/platform-tools/adb.exe'
+    if (-not (Test-Path $adb)) { $adb = 'adb' }
+}
 
 function Test-PackageOnDevice($Package, $Users) {
     foreach ($userId in $Users) {

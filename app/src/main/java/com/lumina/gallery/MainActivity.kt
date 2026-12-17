@@ -19,9 +19,11 @@ class MainActivity : FragmentActivity() {
     var externalUri by mutableStateOf<android.net.Uri?>(null); private set
     var backgroundEpoch by mutableIntStateOf(0); private set
     var appUnlocked by mutableStateOf(false)
+    internal val photosStartup = GalleryTrace("Lumina:startup grid")
     private var authentication: CancellationSignal? = null
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
+        if (savedInstanceState == null) photosStartup.start()
         appUnlocked=!(application as LuminaApplication).preferences.getBoolean("app_lock",false)
         acceptIntent(intent)
         setContent { LuminaTheme { LuminaApp(this) } }
@@ -47,5 +49,5 @@ class MainActivity : FragmentActivity() {
         (application as LuminaApplication).vault.lock(); backgroundEpoch++
         if((application as LuminaApplication).preferences.getBoolean("app_lock",false)) appUnlocked=false
     }
-    override fun onDestroy() { authentication?.cancel(); super.onDestroy() }
+    override fun onDestroy() { photosStartup.finish(); authentication?.cancel(); super.onDestroy() }
 }

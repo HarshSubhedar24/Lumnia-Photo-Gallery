@@ -12,9 +12,12 @@ private val Dark=darkColorScheme(primary=Violet,onPrimary=Color(0xFF241052),seco
 private val Light=lightColorScheme(primary=Color(0xFF6844D3),secondary=Color(0xFFAB4479),
     background=Color(0xFFFAF8FF),surface=Color(0xFFFAF8FF),surfaceContainer=Color(0xFFF0ECF8))
 val LocalThemeChoice=staticCompositionLocalOf { mutableStateOf("System") }
+internal val LocalLuminaDarkTheme = staticCompositionLocalOf { false }
 @Composable fun LuminaTheme(content: @Composable ()->Unit) {
     val app=LuminaApplication.instance
     val choice=remember { mutableStateOf(app.preferences.getString("theme","System") ?: "System") }
     val dark=when(choice.value) { "Dark" -> true; "Light" -> false; else -> isSystemInDarkTheme() }
-    CompositionLocalProvider(LocalThemeChoice provides choice) { MaterialTheme(colorScheme=if(dark) Dark else Light, content=content) }
+    CompositionLocalProvider(LocalThemeChoice provides choice, LocalLuminaDarkTheme provides dark) {
+        MaterialTheme(colorScheme=if(dark) Dark else Light, content=content)
+    }
 }

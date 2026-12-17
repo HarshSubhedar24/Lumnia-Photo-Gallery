@@ -19,12 +19,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -33,13 +35,23 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import androidx.media3.ui.TimeBar
 import androidx.media3.ui.R as Media3Ui
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
+import coil.compose.AsyncImage
+import coil.decode.VideoFrameDecoder
+import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.request.videoFrameMillis
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun ViewerScreen(items: List<Media>,initial: Media,favorites: Set<String>,onClose: ()->Unit,onAction: (String,Media)->Unit) {
     if(items.isEmpty()) { LaunchedEffect(Unit) { onClose() }; return }
     val pager=rememberPagerState(initialPage=items.indexOfFirst { it.key==initial.key }.coerceAtLeast(0),pageCount={ items.size })
@@ -55,6 +67,15 @@ import kotlinx.coroutines.launch
         slideshowLifecycle.addObserver(observer); onDispose { slideshowLifecycle.removeObserver(observer) }
     }
     val media=items[pager.currentPage.coerceAtMost(items.lastIndex)]
+    val context = LocalContext.current
+    val nextPhoto = items.getOrNull(pager.settledPage + 1)?.takeUnless { it.video || it.vault || media.vault }
+    DisposableEffect(nextPhoto, context) {
+        val preview = nextPhoto?.let {
+            context.imageLoader.enqueue(ImageRequest.Builder(context).data(it.uri).size(384)
+                .memoryCacheKey(viewerPreviewKey(it)).build())
+        }
+        onDispose { preview?.dispose() }
+    }
     LaunchedEffect(slideshow,pager.currentPage) {
         if(slideshow) {
             delay(app.preferences.getInt("slide_seconds",5)*1000L)
@@ -64,15 +85,22 @@ import kotlinx.coroutines.launch
         }
     }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false,securePolicy=if(media.vault) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
-        BackHandler(onBack=onClose)
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+            val wide = maxWidth >= 600.dp
+            val detailsWidth = (maxWidth * .36f).coerceAtMost(320.dp)
+            var peekDetails by remember(wide) { mutableStateOf(wide) }
+            BackHandler { if (peekDetails && !wide) peekDetails = false else onClose() }
+            Row(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxHeight()) {
             HorizontalPager(pager,modifier=Modifier.fillMaxSize(),key={ items[it].key },beyondViewportPageCount=0) { index ->
                 val item=items[index]
                 if (item.video) {
                     Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                         VideoPlayer(item, index == pager.settledPage, positions, autoPlay = true, muted = videoMuted)
                     }
-                } else ZoomImage(item) { chrome = !chrome }
+                } else ZoomImage(item, sharp = index == pager.settledPage, onSwipeUp = {
+                    if (index == pager.settledPage) peekDetails = true
+                }) { chrome = !chrome }
             }
             if(chrome) {
                 Column(Modifier.fillMaxWidth().background(Color.Black.copy(alpha=.68f)).statusBarsPadding().align(Alignment.TopCenter)) {
@@ -103,7 +131,7 @@ import kotlinx.coroutines.launch
                                         DropdownMenuItem(text = { Text(label) }, onClick = {
                                             menu = false
                                             if (key == "edit" || key == "trash" || key == "delete") slideshow = false
-                                            onAction(key, media)
+                                            if (key == "info" && wide) peekDetails = true else onAction(key, media)
                                         })
                                     }
                                     if (!media.vault && !media.video) {
@@ -127,7 +155,9 @@ import kotlinx.coroutines.launch
                             ViewerAction(Icons.Rounded.Edit,"Edit") { slideshow=false; onAction("edit",media) }
                             ViewerAction(Icons.Rounded.Share,"Share") { onAction("share",media) }
                         }
-                        ViewerAction(Icons.Rounded.Info,"Details") { onAction("info",media) }
+                        ViewerAction(Icons.Rounded.Info,"Details") {
+                            if (wide) peekDetails = true else onAction("info",media)
+                        }
                         ViewerAction(Icons.Rounded.DeleteOutline,if(media.vault) "Delete" else "Trash") { slideshow=false; onAction(if(media.vault) "delete" else "trash",media) }
                     }
                 }
@@ -137,38 +167,84 @@ import kotlinx.coroutines.launch
                 }
             }
             if(slideshow) TextButton(onClick={ slideshow=false; chrome=true },modifier=Modifier.align(Alignment.TopCenter).statusBarsPadding()) { Text("Pause slideshow",color=Color.White) }
+                }
+                if (wide && peekDetails) {
+                    Surface(Modifier.width(detailsWidth).fillMaxHeight()) {
+                        MediaDetailsPanel(media, Modifier.statusBarsPadding().navigationBarsPadding()) { peekDetails = false }
+                    }
+                }
+            }
+            if (!wide && peekDetails) {
+                ModalBottomSheet(
+                    onDismissRequest = { peekDetails = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                    properties = ModalBottomSheetProperties(
+                        securePolicy = if (media.vault) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
+                    )
+                ) { MediaDetailsPanel(media, Modifier.fillMaxWidth()) { peekDetails = false } }
+            }
         }
     }
 }
 @Composable private fun ViewerAction(icon: androidx.compose.ui.graphics.vector.ImageVector,label: String,onClick: ()->Unit) {
     Column(horizontalAlignment=Alignment.CenterHorizontally) { ActionIcon(icon,label,onClick=onClick); Text(label,style=MaterialTheme.typography.labelSmall,color=Color.White) }
 }
-@Composable private fun ZoomImage(media: Media,onTap: ()->Unit) {
+private fun viewerPreviewKey(media: Media) = "viewer-preview:${media.uri}:${media.modified}:${media.generation}"
+
+@Composable private fun ZoomImage(media: Media, sharp: Boolean, onSwipeUp: () -> Unit, onTap: ()->Unit) {
     var scale by remember(media.key) { mutableFloatStateOf(1f) }; var offset by remember(media.key) { mutableStateOf(Offset.Zero) }
     val context=LocalContext.current
+    val showDetails by rememberUpdatedState(onSwipeUp)
     BoxWithConstraints(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
         val width=constraints.maxWidth.toFloat(); val height=constraints.maxHeight.toFloat()
-        SubcomposeAsyncImage(model=ImageRequest.Builder(context).data(media.uri).size(2560)
-            .diskCachePolicy(if(media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
-            .memoryCachePolicy(if(media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED).build(),
+        val edge = if (sharp) maxOf(width, height).toInt().coerceIn(384, 2560) else 384
+        val request = remember(context, media, edge, sharp) {
+            ImageRequest.Builder(context).data(media.uri).size(edge)
+                .diskCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                .memoryCachePolicy(if (media.vault || sharp) CachePolicy.DISABLED else CachePolicy.ENABLED)
+                .apply {
+                    if (!media.vault && sharp) placeholderMemoryCacheKey(viewerPreviewKey(media))
+                    if (!media.vault && !sharp) memoryCacheKey(viewerPreviewKey(media))
+                }.build()
+        }
+        SubcomposeAsyncImage(model=request,
             contentDescription=media.name,contentScale=ContentScale.Fit,modifier=Modifier.fillMaxSize()
                 .pointerInput(media.key) { detectTapGestures(onTap={ onTap() },onDoubleTap={ scale=if(scale>1f) 1f else 3f; offset=Offset.Zero }) }
                 .pointerInput(media.key) { awaitEachGesture {
                     awaitFirstDown(requireUnconsumed=false)
+                    var travel = Offset.Zero
+                    var canReveal = scale <= 1f
                     do {
                         val event=awaitPointerEvent()
                         if(event.changes.count { it.pressed }>1 || scale>1f) {
+                            canReveal = false
                             scale=(scale*event.calculateZoom()).coerceIn(1f,8f)
                             val pan=event.calculatePan()
                             offset=if(scale<=1f) Offset.Zero else Offset((offset.x+pan.x).coerceIn(-width*(scale-1)/2,width*(scale-1)/2),(offset.y+pan.y).coerceIn(-height*(scale-1)/2,height*(scale-1)/2))
                             event.changes.forEach { it.consume() }
+                        } else if (canReveal) {
+                            val change = event.changes.first()
+                            if (change.isConsumed || !change.pressed) canReveal = false
+                            else {
+                                travel += change.positionChange()
+                                if (kotlin.math.abs(travel.x) > viewConfiguration.touchSlop &&
+                                    kotlin.math.abs(travel.x) >= kotlin.math.abs(travel.y)) canReveal = false
+                                if (canReveal && travel.y < -72.dp.toPx() && -travel.y > kotlin.math.abs(travel.x) * 1.4f) {
+                                    change.consume()
+                                    showDetails()
+                                    break
+                                }
+                            }
                         }
                     } while(event.changes.any { it.pressed })
                 } }.graphicsLayer { scaleX=scale; scaleY=scale; translationX=offset.x; translationY=offset.y },
-            loading={ CircularProgressIndicator(Modifier.size(36.dp)) },error={ Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(40.dp)) {
+            loading={
+                if (painter.state.painter != null) SubcomposeAsyncImageContent()
+                else CircularProgressIndicator(Modifier.size(36.dp))
+            },error={ Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(40.dp)) {
                 Icon(Icons.Rounded.BrokenImage,null,tint=Color.LightGray); Text("Preview unavailable",color=Color.White); Text("This format may require a device decoder. Swipe to continue.",color=Color.LightGray)
             } })
-        RegionDetail(media,scale,offset,width,height,Modifier.fillMaxSize())
+        if (sharp) RegionDetail(media,scale,offset,width,height,Modifier.fillMaxSize())
     }
 }
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -189,6 +265,7 @@ import kotlinx.coroutines.launch
     }
     var shouldPlay by remember(media.key, active, clipStart, clipEnd, autoPlay) { mutableStateOf(autoPlay) }
     if(active && foreground) {
+        var previewPosition by remember(media.key, clipStart, clipEnd) { mutableStateOf<Long?>(null) }
         val player = remember(media.key, media.uri, clipStart, clipEnd) {
             ExoPlayer.Builder(context).build().apply {
                 val item = MediaItem.Builder().setUri(media.uri).apply {
@@ -216,7 +293,7 @@ import kotlinx.coroutines.launch
         }
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
             AndroidView(
-                factory = { VideoControlsView(it) { muted.value = !muted.value } },
+                factory = { VideoControlsView(it, { muted.value = !muted.value }) { previewPosition = it } },
                 modifier = Modifier.fillMaxSize(),
                 onRelease = { it.player = null },
                 update = {
@@ -224,13 +301,48 @@ import kotlinx.coroutines.launch
                     it.updateVolume(muted.value)
                 }
             )
+            previewPosition?.let { position ->
+                VideoSeekPreview(media, position + clipStart, position,
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 104.dp))
+            }
             error?.let { Text(it,Modifier.background(Color.Black.copy(alpha=.8f)).padding(20.dp),color=Color.White) }
         }
     }
 }
 
+private val seekPreviewDispatcher = Dispatchers.IO.limitedParallelism(1)
+
+@OptIn(FlowPreview::class)
+@Composable
+private fun VideoSeekPreview(media: Media, framePosition: Long, displayedPosition: Long, modifier: Modifier) {
+    val context = LocalContext.current
+    val bucket = framePosition / 250 * 250
+    var frame by remember(media.key) { mutableLongStateOf(bucket) }
+    val latestBucket by rememberUpdatedState(bucket)
+    LaunchedEffect(media.key) {
+        snapshotFlow { latestBucket }.sample(100).collect { frame = it }
+    }
+    val request = remember(context, media, frame) {
+        ImageRequest.Builder(context).data(media.uri).size(320, 180)
+            .videoFrameMillis(frame)
+            .decoderFactory { result, options, _ -> VideoFrameDecoder(result.source, options) }
+            .decoderDispatcher(seekPreviewDispatcher)
+            .diskCachePolicy(CachePolicy.DISABLED)
+            .memoryCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
+            .apply { if (!media.vault) memoryCacheKey("seek:${media.uri}:${media.modified}:${media.generation}:$frame") }
+            .build()
+    }
+    Surface(modifier = modifier, shape = MaterialTheme.shapes.small, color = Color.Black.copy(alpha = .88f)) {
+        Column(Modifier.padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            AsyncImage(model = request, contentDescription = "Seek preview", contentScale = ContentScale.Fit,
+                modifier = Modifier.width(128.dp).aspectRatio(16f / 9))
+            Text(durationLabel(displayedPosition), color = Color.White, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private class VideoControlsView(context: Context, toggleMute: () -> Unit) : PlayerView(context) {
+private class VideoControlsView(context: Context, toggleMute: () -> Unit, onScrub: (Long?) -> Unit) : PlayerView(context) {
     private val volumeButton = ImageButton(context, null, 0, Media3Ui.style.ExoStyledControls_Button_Bottom)
 
     init {
@@ -241,6 +353,11 @@ private class VideoControlsView(context: Context, toggleMute: () -> Unit) : Play
         val controls = settings.parent as LinearLayout
         controls.addView(volumeButton, controls.indexOfChild(settings), LinearLayout.LayoutParams(settings.layoutParams))
         volumeButton.setOnClickListener { toggleMute() }
+        (findViewById<android.view.View>(Media3Ui.id.exo_progress) as? TimeBar)?.addListener(object : TimeBar.OnScrubListener {
+            override fun onScrubStart(timeBar: TimeBar, position: Long) = onScrub(position)
+            override fun onScrubMove(timeBar: TimeBar, position: Long) = onScrub(position)
+            override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) = onScrub(null)
+        })
     }
 
     fun updateVolume(muted: Boolean) {

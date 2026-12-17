@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -37,7 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun <T> prepareMedia(vararg inputs: Any?, prepare: () -> T): T? {
+internal fun <T> prepareMedia(vararg inputs: Any?, prepare: suspend () -> T): T? {
     val result = remember(*inputs) { mutableStateOf<T?>(null) }
     LaunchedEffect(result) {
         result.value = withContext(Dispatchers.Default) { prepare() }
@@ -48,7 +49,10 @@ internal fun <T> prepareMedia(vararg inputs: Any?, prepare: () -> T): T? {
 @Composable fun ActionIcon(icon: ImageVector, label: String, enabled: Boolean = true, onClick: ()->Unit) {
     IconButton(onClick=onClick,enabled=enabled) { Icon(icon,label) }
 }
-@Composable fun BrandMark(modifier: Modifier = Modifier) { Image(painterResource(R.drawable.ic_lumina),"Lumina logo",modifier.clip(RoundedCornerShape(18.dp))) }
+@Composable fun BrandMark(modifier: Modifier = Modifier) {
+    val artwork = if (LocalLuminaDarkTheme.current) R.drawable.ic_lumina else R.drawable.ic_lumina_light
+    Image(painterResource(artwork), "Lumina logo", modifier.clip(RoundedCornerShape(18.dp)))
+}
 @Composable fun EmptyState(icon: ImageVector, title: String, message: String, action: String? = null, onAction: ()->Unit = {}) {
     Column(Modifier.fillMaxSize().padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
         Box(Modifier.size(88.dp).clip(RoundedCornerShape(28.dp)).background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primary.copy(alpha=.17f),Pink.copy(alpha=.12f)))),contentAlignment=Alignment.Center) {
@@ -61,16 +65,17 @@ internal fun <T> prepareMedia(vararg inputs: Any?, prepare: () -> T): T? {
 }
 private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
 
-@Composable fun MediaThumbnail(media: Media, modifier: Modifier = Modifier, selected: Boolean = false, favorite: Boolean = false, onClick: ()->Unit, onLongClick: ()->Unit = onClick) {
+@Composable fun MediaThumbnail(media: Media, modifier: Modifier = Modifier, selected: Boolean = false, favorite: Boolean = false,
+    loadMedia: Boolean = true, onClick: ()->Unit, onLongClick: ()->Unit = onClick) {
     val context = LocalContext.current
-    val request = remember(context, media.uri, media.video, media.vault, media.modified) {
+    val request = remember(context, media.uri, media.video, media.vault, media.modified, media.generation) {
         ImageRequest.Builder(context).data(media.uri)
             .apply {
                 if (media.video) {
                     // MediaStore content URIs identify clips by ID, with no filename extension.
                     decoderFactory { result, options, _ -> VideoFrameDecoder(result.source, options) }
                 }
-                if (!media.vault) memoryCacheKey("grid:${media.uri}:${media.modified}")
+                if (!media.vault) memoryCacheKey("grid:${media.uri}:${media.modified}:${media.generation}")
             }
             .diskCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .memoryCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
@@ -81,7 +86,7 @@ private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
     }
     var preview by remember(request) { mutableStateOf<Boolean?>(null) }
     Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(role=androidx.compose.ui.semantics.Role.Button,onClick=onClick,onLongClickLabel="Select item",onLongClick=onLongClick)) {
-        AsyncImage(model = request, contentDescription = if (preview == true) media.name else null,
+        if (loadMedia || preview == true) AsyncImage(model = request, contentDescription = if (preview == true) media.name else null,
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
             onSuccess = { preview = true }, onError = { preview = false })
         if (preview == false) {
@@ -99,11 +104,28 @@ private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
         if(selected) { Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.primary.copy(alpha=.25f))); Icon(Icons.Rounded.CheckCircle,"Selected",Modifier.align(Alignment.TopEnd).padding(7.dp),tint=MaterialTheme.colorScheme.primary) }
     }
 }
-private data class TimelineEntries(
+internal data class TimelineEntries(
     val groups: Map<String, List<Media>>,
     val months: List<TimelineMonth>,
     val keys: List<String?>
 )
+
+internal class MediaTimelineCache {
+    var previous: TimelineEntries? = null
+
+    fun group(items: List<Media>, old: TimelineEntries?): TimelineEntries {
+        val groups = items.groupBy { it.day }.mapValues { (day, media) ->
+            old?.groups?.get(day)?.takeIf { it == media } ?: media
+        }
+        val keys = buildList(items.size + groups.size) {
+            for (group in groups.values) {
+                add(null) // Full-width date header.
+                for (media in group) add(media.key)
+            }
+        }
+        return TimelineEntries(groups, timelineMonths(groups.values), keys)
+    }
+}
 
 private data class ScrollSelection(val key: String, val anchorIndex: Int, val initialLastVisibleIndex: Int)
 
@@ -121,24 +143,28 @@ internal fun rememberMediaGridState(): LazyGridState {
     selectionVersion: Int = 0,
     jumpTo: PhotoPeriod? = null, onJumpHandled: () -> Unit = {}, onZoomOut: (() -> Unit)? = null,
     gridState: LazyGridState = rememberMediaGridState(),
+    timelineCache: MediaTimelineCache = remember { MediaTimelineCache() },
+    onPresented: (() -> Unit)? = null,
     onClick: (Media) -> Unit, onSelect: (Media) -> Unit
 ) {
     val timeline = remember(items, dated) { mutableStateOf<TimelineEntries?>(null) }
     LaunchedEffect(timeline) {
-        if (dated) timeline.value = withContext(Dispatchers.Default) {
-            val groups = items.groupBy { it.day }
-            val keys = buildList(items.size + groups.size) {
-                for (group in groups.values) {
-                    add(null) // Full-width date header.
-                    for (media in group) add(media.key)
-                }
-            }
-            TimelineEntries(groups, timelineMonths(groups.values), keys)
+        if (dated) {
+            val previous = timelineCache.previous
+            val updated = withContext(Dispatchers.Default) { timelineCache.group(items, previous) }
+            timelineCache.previous = updated
+            timeline.value = updated
         }
     }
     val index = timeline.value
     // An empty timeline during regrouping must not replace the grid's visible item anchor.
     if (dated && index == null) return
+    val presented by rememberUpdatedState(onPresented)
+    if (onPresented != null) LaunchedEffect(index, items) {
+        withFrameNanos { }
+        withFrameNanos { }
+        presented?.invoke()
+    }
     LaunchedEffect(jumpTo, index) {
         if (jumpTo != null && index != null) {
             val target = withContext(Dispatchers.Default) {
@@ -190,6 +216,8 @@ internal fun rememberMediaGridState(): LazyGridState {
         onClick(media)
     }
     val zoomOut by rememberUpdatedState(onZoomOut)
+    val dragged = gridState.interactionSource.collectIsDraggedAsState()
+    val flinging = remember(gridState, dragged) { derivedStateOf { gridState.isScrollInProgress && !dragged.value } }
     val zoomGesture = if (onZoomOut == null) Modifier else Modifier.pointerInput(Unit) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -217,10 +245,10 @@ internal fun rememberMediaGridState(): LazyGridState {
                         Text(day, Modifier.padding(top=22.dp,bottom=12.dp,start=3.dp),
                             style=MaterialTheme.typography.labelLarge, color=MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    mediaTiles(group, selected, favorites, clickTile, selectTile)
+                    mediaTiles(group, selected, favorites, gridState, flinging, clickTile, selectTile)
                 }
             } else {
-                mediaTiles(items, selected, favorites, clickTile, selectTile)
+                mediaTiles(items, selected, favorites, gridState, flinging, clickTile, selectTile)
             }
         }
         if (index != null) TimelineScrollHandle(gridState, index.months, index.keys.lastIndex) { scrollSelection = null }
@@ -244,11 +272,19 @@ private fun LazyGridScope.mediaTiles(
     media: List<Media>,
     selected: Set<String>,
     favorites: Set<String>,
+    grid: LazyGridState,
+    flinging: State<Boolean>,
     onClick: (Media) -> Unit,
     onSelect: (Media) -> Unit
 ) {
     items(media, key = { it.key }, contentType = { "thumbnail" }) { item ->
+        val loadMedia by remember(grid, item.key, item.video, flinging) {
+            derivedStateOf {
+                (!item.video || !flinging.value) && grid.layoutInfo.visibleItemsInfo.any { it.key == item.key }
+            }
+        }
         MediaThumbnail(item, Modifier.aspectRatio(1f), item.key in selected, item.key in favorites,
+            loadMedia = loadMedia,
             onClick = { onClick(item) }, onLongClick = { onSelect(item) })
     }
 }

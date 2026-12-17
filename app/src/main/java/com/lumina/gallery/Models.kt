@@ -12,7 +12,7 @@ data class Media(
     val key: String, val uri: Uri, val name: String, val mime: String,
     val date: Long, val size: Long = 0, val width: Int = 0, val height: Int = 0,
     val duration: Long = 0, val folder: String = "", val volume: String = "external",
-    val expires: Long = 0, val vault: Boolean = false, val modified: Long = 0
+    val expires: Long = 0, val vault: Boolean = false, val modified: Long = 0, val generation: Long = 0
 ) {
     val video get() = mime.startsWith("video/")
     val screenshot: Boolean
@@ -27,7 +27,7 @@ data class Media(
 private val screenshotName = Regex("^screenshot(?:[_ -]|\\.)", RegexOption.IGNORE_CASE)
 private val galleryDay = DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy")
 
-data class Album(val id: Long, val name: String, val keys: Set<String>)
+data class Album(val id: Long, val name: String, val keys: Set<String>, val coverKey: String? = null, val pinned: Boolean = false)
 enum class Order(val label: String) { NEWEST("Newest first"), OLDEST("Oldest first"), NAME("Name A-Z"), NAME_DESC("Name Z-A"), SIZE("Largest first"), SIZE_ASC("Smallest first") }
 enum class Kind(val label: String) { ALL("All media"), PHOTO("Photos"), VIDEO("Videos"), GIF("Animated") }
 
@@ -83,6 +83,48 @@ object LibraryFilter {
             Order.NAME_DESC -> filtered.sortedByDescending { it.name.lowercase(Locale.ROOT) }
             Order.SIZE -> filtered.sortedByDescending { it.size }
             Order.SIZE_ASC -> filtered.sortedBy { it.size }
+        }
+    }
+}
+
+/** A substring index preserves Search's existing partial-word and multi-word matching. */
+internal class LibrarySearchIndex(
+    items: List<Media>, tags: Map<String, String>, albums: Map<String, String>, checkActive: () -> Unit = {}
+) {
+    private val keys = items.map { it.key }
+    private val documents = items.map { media ->
+        "${media.name} ${media.folder} ${media.mime} ${media.searchableDate} ${tags[media.key].orEmpty()} ${albums[media.key].orEmpty()}".lowercase(Locale.ROOT)
+    }
+    private class Posting {
+        private var ids = IntArray(4)
+        private var size = 0
+
+        fun add(id: Int) {
+            if (size > 0 && ids[size - 1] == id) return
+            if (size == ids.size) ids = ids.copyOf(size * 2)
+            ids[size++] = id
+        }
+
+        fun toArray() = ids.copyOf(size)
+    }
+    private val postings = buildMap<String, Posting> {
+        for ((id, text) in documents.withIndex()) {
+            checkActive()
+            for (offset in 0..text.length - 3) getOrPut(text.substring(offset, offset + 3)) { Posting() }.add(id)
+        }
+    }.mapValues { it.value.toArray() }
+
+    fun matchingKeys(query: String): Set<String>? {
+        val terms = query.lowercase(Locale.ROOT).trim().split(Regex("\\s+")).filter(String::isNotEmpty)
+        if (terms.isEmpty()) return null
+        val grams = terms.asSequence().flatMap { it.windowed(3).asSequence() }.distinct().toList()
+        if (grams.any { it !in postings }) return emptySet()
+        val lists = grams.map { postings.getValue(it) }.sortedBy { it.size }
+        val candidates = lists.firstOrNull()?.asSequence() ?: documents.indices.asSequence()
+        return candidates.filter { id ->
+            lists.all { it.binarySearch(id) >= 0 } && terms.all(documents[id]::contains)
+        }.mapTo(hashSetOf()) { id ->
+            keys[id]
         }
     }
 }

@@ -53,12 +53,24 @@ import java.util.Locale
     val folders=remember(media) { media.groupBy { "${it.volume}:${it.folder}" }.toSortedMap() }
     LazyVerticalGrid(GridCells.Adaptive(155.dp),state=gridState,contentPadding=PaddingValues(18.dp),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         item(span={ GridItemSpan(maxLineSpan) }) { Text("Made for your memories",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(bottom=6.dp)) }
-        item { AlbumCard("Favorites",media.filter { it.key in favorites },Icons.Rounded.Favorite,onFavorites) }
-        item { AlbumCard("Camera", camera, Icons.Rounded.PhotoCamera, onCamera) }
-        item { AlbumCard("Screenshots", screenshots, Icons.Rounded.Screenshot, onScreenshots) }
+        item { AlbumCard("Favorites",media.filter { it.key in favorites },Icons.Rounded.Favorite,onClick=onFavorites) }
+        item { AlbumCard("Camera", camera, Icons.Rounded.PhotoCamera, onClick=onCamera) }
+        item { AlbumCard("Screenshots", screenshots, Icons.Rounded.Screenshot, onClick=onScreenshots) }
         item { AlbumCard("Videos",media.filter { it.video },Icons.Rounded.PlayCircle) { onCategory(Kind.VIDEO) } }
+        if (albums.any { it.pinned }) {
+            item(span={ GridItemSpan(maxLineSpan) }) { SectionLabel("PINNED ALBUMS") }
+            items(albums.filter { it.pinned },key={ "album:${it.id}" }) { album ->
+                val members = media.filter { it.key in album.keys }
+                AlbumCard(album.name, members, Icons.Rounded.CollectionsBookmark,
+                    cover = members.firstOrNull { it.key == album.coverKey }) { onAlbum(album.id) }
+            }
+        }
         item(span={ GridItemSpan(maxLineSpan) }) { SectionLabel("YOUR ALBUMS") }
-        items(albums,key={ "album:${it.id}" }) { album -> AlbumCard(album.name,media.filter { it.key in album.keys },Icons.Rounded.CollectionsBookmark) { onAlbum(album.id) } }
+        items(albums.filterNot { it.pinned },key={ "album:${it.id}" }) { album ->
+            val members = media.filter { it.key in album.keys }
+            AlbumCard(album.name, members, Icons.Rounded.CollectionsBookmark,
+                cover = members.firstOrNull { it.key == album.coverKey }) { onAlbum(album.id) }
+        }
         item { Surface(onClick=onCreate,shape=RoundedCornerShape(18.dp),color=MaterialTheme.colorScheme.surfaceContainer,modifier=Modifier.fillMaxWidth().height(150.dp)) {
             Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) { Icon(Icons.Rounded.Add,"Create album",tint=MaterialTheme.colorScheme.primary); Spacer(Modifier.height(8.dp)); Text("New album") }
         } }
@@ -68,10 +80,10 @@ import java.util.Locale
         }
     }
 }
-@Composable private fun AlbumCard(title: String, items: List<Media>, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: ()->Unit) {
+@Composable private fun AlbumCard(title: String, items: List<Media>, icon: androidx.compose.ui.graphics.vector.ImageVector, cover: Media? = null, onClick: ()->Unit) {
     Column(Modifier.clickable(onClick=onClick)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1.18f).background(MaterialTheme.colorScheme.surfaceContainer,RoundedCornerShape(18.dp))) {
-            if(items.isNotEmpty()) MediaThumbnail(items.first(),Modifier.fillMaxSize(),onClick=onClick)
+            if(items.isNotEmpty()) MediaThumbnail(cover ?: items.first(),Modifier.fillMaxSize(),onClick=onClick)
             else Icon(icon,null,Modifier.align(Alignment.Center).size(36.dp),tint=MaterialTheme.colorScheme.primary)
         }
         Spacer(Modifier.height(9.dp)); Text(title,style=MaterialTheme.typography.titleSmall,maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)

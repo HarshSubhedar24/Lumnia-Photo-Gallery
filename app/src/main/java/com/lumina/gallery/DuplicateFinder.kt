@@ -12,17 +12,37 @@ import java.security.MessageDigest
 
 internal data class DuplicateResult(val groups: List<List<Media>>, val unreadable: Int)
 
-internal class DuplicateFinder(private val resolver: ContentResolver) {
+internal class DuplicateFinder(
+    private val resolver: ContentResolver,
+    private val storeVersion: ((String) -> String)? = null,
+    private val originalAccess: () -> Boolean = { false }
+) {
+    private data class Stamp(val uri: String, val size: Long, val modified: Long, val generation: Long, val version: String, val originals: Boolean)
+    private val fingerprints = android.util.LruCache<Stamp, String>(8_192)
+
+    fun clearCache() { fingerprints.evictAll() }
+
     suspend fun scan(items: List<Media>, onProgress: (Int, Int) -> Unit): DuplicateResult = withContext(Dispatchers.IO) {
         val candidates = items.filter { it.size > 0 }.groupBy { it.size }.values.filter { it.size > 1 }
         val count = candidates.sumOf { it.size }
         var checked = 0
         var unreadable = items.count { it.size <= 0 }
         val groups = mutableListOf<List<Media>>()
+        val versions = mutableMapOf<String, String>()
+        val originals = originalAccess()
         for (bucket in candidates) {
             val hashes = mutableMapOf<String, MutableList<Media>>()
             for (media in bucket) {
-                val fingerprint = fingerprint(media)
+                currentCoroutineContext().ensureActive()
+                val version = versions.getOrPut(media.volume) {
+                    runCatching { storeVersion?.invoke(media.volume) }.getOrNull().orEmpty()
+                }
+                val stamp = if (media.generation > 0 && media.modified > 0 && version.isNotEmpty()) {
+                    Stamp(media.uri.toString(), media.size, media.modified, media.generation, version, originals)
+                } else null
+                val fingerprint = stamp?.let(fingerprints::get) ?: fingerprint(media)?.also {
+                    if (stamp != null) fingerprints.put(stamp, it)
+                }
                 if (fingerprint == null) unreadable++
                 else hashes.getOrPut(fingerprint) { mutableListOf() }.add(media)
                 onProgress(++checked, count)

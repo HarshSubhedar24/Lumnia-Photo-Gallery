@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.Coil
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
 
@@ -48,6 +49,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     var albumId by rememberSaveable { mutableStateOf<Long?>(null) }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
+    val searchTrace = remember { GalleryTrace("Lumina:search results") }
+    val trashTrace = remember { GalleryTrace("Lumina:trash to grid") }
+    var tracedTrash by remember { mutableStateOf(emptySet<String>()) }
+    DisposableEffect(Unit) { onDispose { searchTrace.finish(); trashTrace.finish() } }
     var order by rememberSaveable { mutableStateOf(Order.NEWEST) }
     var kind by rememberSaveable { mutableStateOf(Kind.ALL) }
     var startDate by rememberSaveable { mutableStateOf("") }
@@ -72,6 +77,8 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     var showAlbumPicker by remember { mutableStateOf(false) }
     var createAlbum by remember { mutableStateOf(false) }
     var renameAlbum by remember { mutableStateOf<Album?>(null) }
+    var chooseAlbumCover by remember { mutableStateOf(false) }
+    var showGridDensity by remember { mutableStateOf(false) }
     var tagItem by remember { mutableStateOf<Media?>(null) }
     var pendingAction by remember { mutableStateOf<Pair<String,List<Media>>?>(null) }
     var confirmedVaultImport by remember { mutableStateOf<List<Media>>(emptyList()) }
@@ -90,6 +97,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     var vaultExportId by rememberSaveable { mutableStateOf<String?>(null) }
     var permissionEpoch by remember { mutableIntStateOf(0) }
     var columns by remember { mutableIntStateOf(app.preferences.getInt("columns",3)) }
+    fun setGridColumns(count: Int) {
+        columns = count
+        app.preferences.edit().putInt("columns", count).apply()
+    }
     var recentSearches by remember { mutableStateOf(runCatching { val array=org.json.JSONArray(app.preferences.getString("recent_searches","[]")); List(array.length()) { array.getString(it) } }.getOrDefault(emptyList<String>())) }
     val themeChoice=LocalThemeChoice.current
     val backgroundEpoch=activity.backgroundEpoch
@@ -102,7 +113,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         if(operation?.isActive==true) return
         busy=title; progress=""
         operation=scope.launch {
-            try { block(); vm.refresh() }
+            try { block() }
             catch(e: CancellationException) { vm.notice("Operation canceled. Check the library for any completed items.") }
             catch(e: Exception) { vm.notice(e.message ?: "Operation failed. Check the library for completed items.") }
             finally { busy=null; progress="" }
@@ -149,7 +160,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         cleanupCategory=null; timelineJump=null; selectionBeforeRange=null
     }
 
-    val permissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionEpoch++; vm.refresh() }
+    val permissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionEpoch++; vm.checkPermissions(force = true) }
     val requestAccess={ permissionLauncher.launch(mediaPermissions) }
     val managementSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { permissionEpoch++ }
     val canManageMedia = remember(permissionEpoch) { MediaStore.canManageMedia(activity) }
@@ -168,7 +179,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         val callback = systemResult
         systemResult = null
         val approved = result.resultCode == Activity.RESULT_OK
-        if (approved) { selected = emptySet(); viewer = null; vm.refresh() }
+        if (approved) { selected = emptySet(); viewer = null }
         callback?.invoke(approved)
     }
     fun systemRequest(action: String, items: List<Media>, onCompleted: ((List<Media>) -> Unit)? = null) {
@@ -191,6 +202,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 }
                 systemResult={ success ->
                     if (success) {
+                        if (action == "trash" && tracedTrash.isEmpty()) {
+                            tracedTrash = batch.mapTo(hashSetOf()) { it.key }
+                            trashTrace.start()
+                        }
+                        vm.refreshItems(batch.map { it.uri })
                         completed += batch
                         next()
                     } else {
@@ -289,13 +305,13 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         else -> null
     }
     val albums = state.albums
-    val albumNames = prepareMedia(albums) {
+    val albumNames = if (page == "Search") prepareMedia(albums) {
         buildMap<String, String> {
             albums.forEach { album ->
                 album.keys.forEach { key -> put(key, get(key).orEmpty() + " " + album.name) }
             }
         }
-    }
+    } else emptyMap()
     val folderFilter = folder
     val favoritesOnly = onlyFavorites
     val favorites = state.favorites
@@ -312,7 +328,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 }
             }
     }
-    val searchQuery = query
+    val searchQuery = query.takeIf { page == "Search" }.orEmpty()
     val mediaKind = kind
     val sortOrder = order
     val tags = state.tags
@@ -322,16 +338,46 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val minBytes = searchMinimum.toLongOrNull()?.times(MB)?.takeIf { page == "Search" }
     val maxBytes = searchMaximum.toLongOrNull()?.times(MB)?.takeIf { page == "Search" }
     val cleanup = cleanupCategory.takeIf { page == "Search" }
+    val hasSearchFilters = cleanup != null || kind != Kind.ALL || startDate.isNotBlank() || endDate.isNotBlank() ||
+        searchFolder.isNotBlank() || searchMinimum.isNotBlank() || searchMaximum.isNotBlank()
+    val searchIndex = if (page == "Search" && base != null && albumNames != null) {
+        prepareMedia(base, tags, albumNames) {
+            val coroutine = currentCoroutineContext()
+            LibrarySearchIndex(base, tags, albumNames) { coroutine.ensureActive() }
+        }
+    } else null
     val filtered = if (isBuiltInAlbum) builtInAlbum else
-        prepareMedia(base, searchQuery, mediaKind, sortOrder, tags, albumNames, fromDate, toDate, folderQuery, minBytes, maxBytes, cleanup) {
+        prepareMedia(base, searchQuery, mediaKind, sortOrder, tags, albumNames, fromDate, toDate, folderQuery, minBytes, maxBytes, cleanup, searchIndex) {
             if (base == null || albumNames == null) null
             else {
                 val now = System.currentTimeMillis()
-                val candidates = if (cleanup == null) base else base.filter { cleanup.matches(it, now) }
-                LibraryFilter.apply(candidates, searchQuery, mediaKind, sortOrder, tags, albumNames, fromDate, toDate, folderQuery, minBytes, maxBytes)
+                val matching = searchIndex?.matchingKeys(searchQuery)
+                val candidates = if (cleanup == null && matching == null) base else base.filter {
+                    (matching == null || it.key in matching) && (cleanup == null || cleanup.matches(it, now))
+                }
+                LibraryFilter.apply(candidates, if (matching == null) searchQuery else "", mediaKind, sortOrder,
+                    tags, albumNames, fromDate, toDate, folderQuery, minBytes, maxBytes)
             }
         }
     val visible = filtered.orEmpty()
+    fun gridPresented() {
+        if (page == "Photos") {
+            vm.firstGridPresented()
+            activity.photosStartup.finish()
+        }
+        if (page == "Search") searchTrace.finish()
+        if (tracedTrash.isNotEmpty() && state.items.none { it.key in tracedTrash } &&
+            visible.none { it.key in tracedTrash }) {
+            trashTrace.finish()
+            tracedTrash = emptySet()
+        }
+    }
+    if (filtered != null && visible.isEmpty()) LaunchedEffect(page, filtered, state.libraryReady) {
+        if (state.libraryReady) {
+            withFrameNanos { }
+            gridPresented()
+        }
+    }
     val chosen = remember(base, selected) {
         if (selected.isEmpty()) emptyList() else base.orEmpty().filter { it.key in selected }
     }
@@ -357,7 +403,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     }
     fun findDuplicates() {
         runOperation("Finding exact duplicates") {
-            duplicateResult = DuplicateFinder(activity.contentResolver).scan(publicItems) { checked, total ->
+            val current = vm.state.first { it.libraryReady }
+            val candidates = withContext(Dispatchers.Default) {
+                current.items.filter { "${it.volume}:${it.folder}" !in current.hidden }
+            }
+            duplicateResult = vm.duplicateFinder.scan(candidates) { checked, total ->
                 if (checked == total || checked % 10 == 0) scope.launch { progress = "$checked of $total files checked" }
             }
         }
@@ -415,9 +465,13 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         }
     }
     LaunchedEffect(backgroundEpoch) {
-        permissionEpoch++; vm.refresh()
+        if (backgroundEpoch > 0) {
+            permissionEpoch++
+            vm.checkPermissions()
+        }
         if(backgroundEpoch>0 && backgroundEpoch>vaultUnlockEpoch) { vaultUnlocked=false; vaultItems=emptyList(); if(page=="Vault") { viewer=null; editor=null; details=null; selected=emptySet() } }
     }
+    LaunchedEffect(page) { if (page == "More" || page == "Trash") vm.loadTrash() }
     LaunchedEffect(vaultUnlocked, vaultAuthSession) {
         if(vaultUnlocked) { delay(60_000); app.vault.lock(); vaultUnlocked=false; vaultItems=emptyList(); viewer=null; details=null; selected=emptySet() }
     }
@@ -443,7 +497,17 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val title=when { folder!=null -> folder!!.substringAfter(':').trimEnd('/').substringAfterLast('/'); activeAlbum!=null -> activeAlbum.name; onlyFavorites -> "Favorites"; else -> page }
 
     Scaffold(snackbarHost={ SnackbarHost(snack) },bottomBar={
-        if(page in listOf("Photos","Albums","Search","More") && folder==null && albumId==null && !onlyFavorites) NavigationBar(containerColor=MaterialTheme.colorScheme.surface) {
+        if (selected.isNotEmpty()) SelectionBar(
+            count = selected.size,
+            size = if (chosen.any { it.size <= 0 } || chosen.size < selected.size) "${sizeLabel(selectedBytes)} known size" else sizeLabel(selectedBytes),
+            page = page, enabled = chosen.isNotEmpty(),
+            onUndo = selectionBeforeRange?.let { previous -> {
+                selected = previous
+                selectionBeforeRange = null
+                selectionVersion++
+            } },
+            onAction = { action(it, chosen) }
+        ) else if(page in listOf("Photos","Albums","Search","More") && folder==null && albumId==null && !onlyFavorites) NavigationBar(containerColor=MaterialTheme.colorScheme.surface) {
             listOf("Photos" to Icons.Rounded.PhotoLibrary,"Albums" to Icons.Rounded.CollectionsBookmark,"Search" to Icons.Rounded.Search,"More" to Icons.Rounded.Tune).forEach { (name,icon) ->
                 if (name == "Photos") {
                     PhotosNavigationItem(selected = page == name, onClick = { navigate(name) }, onLongClick = ::unlockVault)
@@ -455,7 +519,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     },topBar={
         TopAppBar(title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             if(selected.isEmpty() && page=="Photos" && folder==null && !onlyFavorites) BrandMark(Modifier.size(34.dp))
-            Text(if(selected.isNotEmpty()) "${selected.size} selected" else if(title=="Photos") "Lumina" else title,
+            Text(if(title=="Photos") "Lumina" else title,
                 fontWeight = FontWeight.Bold, maxLines = 1)
         } },navigationIcon={
             if(selected.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear selection") { selected=emptySet() }
@@ -465,11 +529,6 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         },actions={
             if(selected.isNotEmpty()) {
                 ActionIcon(Icons.Rounded.SelectAll,"Select all") { selected=visible.map { it.key }.toSet(); selectionBeforeRange=null; selectionVersion++ }
-                if (page != "Trash" && page != "Vault") {
-                    ActionIcon(Icons.Rounded.DeleteOutline, "Move selected items to Trash", enabled = chosen.isNotEmpty()) {
-                        action("trash", chosen)
-                    }
-                }
                 SelectionMenu(page,activeAlbum!=null,chosen.size) { name -> if(name=="removeAlbum" && activeAlbum!=null) { vm.mutate { membership(activeAlbum.id,selected,false) }; selected=emptySet() } else action(name,chosen) }
             } else {
                 if(page=="Albums" && folder==null && albumId==null) ActionIcon(Icons.Rounded.Add,"Create album") { createAlbum=true }
@@ -478,6 +537,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     ActionIcon(Icons.Rounded.MoreVert,"Album options") { menu=true }
                     DropdownMenu(menu,{ menu=false }) {
                         DropdownMenuItem(text={ Text("Rename album") },onClick={ menu=false; renameAlbum=activeAlbum })
+                        DropdownMenuItem(text={ Text("Choose album cover") }, onClick={ menu=false; chooseAlbumCover=true })
+                        DropdownMenuItem(text={ Text(if (activeAlbum.pinned) "Unpin album" else "Pin album") }, onClick={
+                            menu=false
+                            vm.mutate { pinAlbum(activeAlbum.id, !activeAlbum.pinned) }
+                        })
                         DropdownMenuItem(text={ Text("Delete virtual album") },onClick={ menu=false; pendingAction="deleteAlbum" to emptyList() })
                     }
                 }
@@ -485,6 +549,18 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     if(page=="Photos") {
                         ActionIcon(Icons.Rounded.FolderOpen,"Open a media file") { openFile.launch(arrayOf("image/*","video/*","image/svg+xml","image/x-adobe-dng")) }
                         ActionIcon(Icons.Rounded.DateRange, "Months and years") { showTimeline = true }
+                        Box {
+                            ActionIcon(Icons.Rounded.GridView, "Grid density") { showGridDensity = true }
+                            DropdownMenu(showGridDensity, { showGridDensity = false }) {
+                                listOf("Compact" to 5, "Comfortable" to 3, "Large" to 2).forEach { (label, count) ->
+                                    DropdownMenuItem(
+                                        text = { Text(label) },
+                                        leadingIcon = { RadioButton(selected = columns == count, onClick = null) },
+                                        onClick = { setGridColumns(count); showGridDensity = false }
+                                    )
+                                }
+                            }
+                        }
                     }
                     ActionIcon(Icons.Rounded.Sort,"Sort and filter") { showFilter=true }
                     ActionIcon(Icons.Rounded.Refresh,"Refresh library") { vm.refresh() }
@@ -499,7 +575,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 page=="More" -> SettingsScreen(state,hasAccess,fullAccess,onRequestAccess=requestAccess,
                     canManageMedia=canManageMedia, onMediaManagement=openManagementSettings,
                     onTrash={ navigate("Trash") },onHidden={ path -> vm.mutate { hide(path,false) } },
-                    columns=columns,onColumns={ columns=it; app.preferences.edit().putInt("columns",it).apply() },
+                    columns=columns,onColumns=::setGridColumns,
                     onNotice=vm::notice,onAppLock={ enabled ->
                         if(enabled) activity.authenticate("Enable app lock",{ app.preferences.edit().putBoolean("app_lock",true).apply(); vm.notice("App lock enabled") },vm::notice)
                         else activity.authenticate("Disable app lock",{ app.preferences.edit().putBoolean("app_lock",false).apply(); vm.notice("App lock disabled") },vm::notice)
@@ -514,10 +590,12 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 }
                 else -> Column(Modifier.fillMaxSize()) {
                     // A media refresh can temporarily remove the grid while the new list is prepared.
-                    val gridState = key(folder, albumId, onlyFavorites, searchQuery, mediaKind, sortOrder,
-                        fromDate, toDate, folderQuery, minBytes, maxBytes, cleanup) { rememberMediaGridState() }
+                    val (gridState, timelineCache) = key(folder, albumId, onlyFavorites, searchQuery, mediaKind, sortOrder,
+                        fromDate, toDate, folderQuery, minBytes, maxBytes, cleanup) {
+                        rememberMediaGridState() to remember { MediaTimelineCache() }
+                    }
                     if(page=="Search") {
-                        OutlinedTextField(query,{ query=it },Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),singleLine=true,shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                        OutlinedTextField(query,{ searchTrace.start(); query=it },Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),singleLine=true,shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                             placeholder={ Text("Names, tags, albums, dates…") },leadingIcon={ Icon(Icons.Rounded.Search,null) },trailingIcon={ if(query.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear search") { query="" } })
                         if (query.isBlank() && cleanup == null) {
                             val storage by vm.storage.collectAsStateWithLifecycle()
@@ -533,12 +611,22 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                                 }
                             }
                         }
-                        if (cleanup != null) InputChip(
-                            selected = true, onClick = { cleanupCategory = null },
-                            label = { Text(cleanup.label) },
-                            trailingIcon = { Icon(Icons.Rounded.Close, "Clear cleanup filter") },
-                            modifier = Modifier.padding(horizontal = 18.dp)
-                        )
+                        if (hasSearchFilters) {
+                            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (cleanup != null) InputChip(
+                                    selected = true, onClick = { cleanupCategory = null },
+                                    label = { Text(cleanup.label) },
+                                    trailingIcon = { Icon(Icons.Rounded.Close, "Clear cleanup filter") }
+                                )
+                                if (kind != Kind.ALL) SearchFilterChip(kind.label) { kind = Kind.ALL }
+                                if (startDate.isNotBlank()) SearchFilterChip("From $startDate") { startDate = "" }
+                                if (endDate.isNotBlank()) SearchFilterChip("Until $endDate") { endDate = "" }
+                                if (searchFolder.isNotBlank()) SearchFilterChip("Folder: $searchFolder") { searchFolder = "" }
+                                if (searchMinimum.isNotBlank()) SearchFilterChip("Min $searchMinimum MB") { searchMinimum = "" }
+                                if (searchMaximum.isNotBlank()) SearchFilterChip("Max $searchMaximum MB") { searchMaximum = "" }
+                            }
+                        }
                         Text("Try Camera, screenshots, 2026-12, or a tag",Modifier.padding(horizontal=22.dp,vertical=6.dp),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
                         if(query.isBlank()) Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal=18.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                             (recentSearches+listOf("Camera","Screenshots","Download")).distinct().take(8).forEach { suggestion -> SuggestionChip(onClick={ query=suggestion },label={ Text(suggestion) }) }
@@ -560,28 +648,13 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     if(page in listOf("Photos","Search")) Row(Modifier.padding(horizontal=16.dp),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         Kind.entries.take(3).forEach { type -> FilterChip(selected=kind==type,onClick={ kind=type },label={ Text(type.label) }) }
                     }
-                    if (selected.isNotEmpty()) Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            if (chosen.any { it.size <= 0 }) "${sizeLabel(selectedBytes)} known size" else "${sizeLabel(selectedBytes)} selected",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        selectionBeforeRange?.let { previous ->
-                            TextButton(onClick = {
-                                selected = previous
-                                selectionBeforeRange = null
-                                selectionVersion++
-                            }) { Text("Undo last range") }
-                        }
-                    }
                     if(visible.isEmpty()) EmptyState(if(page=="Trash") Icons.Rounded.DeleteOutline else Icons.Rounded.PhotoLibrary,
                         if(state.loading || filtered == null) "Finding your memories" else if(page=="Trash") "Trash is empty" else if(page=="Vault") "A space just for you" else if(page=="Screenshots") "No screenshots available" else if(page=="Camera") "No camera photos or videos available" else "No memories here yet",
                         if(page=="Vault") vaultError ?: "Select media in Photos, then choose Add to vault." else if(query.isNotBlank()) "Try another name, tag, album, or date." else "Photos and videos will appear here when available.")
                     else PullToRefreshBox(isRefreshing=state.loading && page!="Vault",onRefresh={ if(page=="Vault") refreshVault() else vm.refresh() },modifier=Modifier.fillMaxSize()) { MediaGrid(visible,selected,state.favorites,isBuiltInAlbum || order in listOf(Order.NEWEST,Order.OLDEST),columns,
                         gridState = gridState,
+                        timelineCache = timelineCache,
+                        onPresented = ::gridPresented,
                         isHome=page=="Photos" && folder==null && albumId==null && !onlyFavorites,
                         selectionVersion = selectionVersion,
                         jumpTo = timelineJump.takeIf { page == "Photos" }, onJumpHandled = { timelineJump = null },
@@ -610,7 +683,8 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     }
     editor?.let { media -> EditorScreen(media,onClose={ editor=null },onSave={ edit,start,end ->
         editor=null; runOperation(if(media.video) "Trimming video" else "Saving edited copy") {
-            if(media.video) MediaOperations.trim(activity,media,start,end) { percent -> progress="$percent%" } else MediaOperations.savePhoto(activity,media,edit)
+            val saved = if(media.video) MediaOperations.trim(activity,media,start,end) { percent -> progress="$percent%" } else MediaOperations.savePhoto(activity,media,edit)
+            vm.refreshItems(listOf(saved))
             vm.notice("New copy saved to ${if(media.video) "Movies" else "Pictures"}/Lumina. Original preserved.")
         }
     }) }
@@ -640,7 +714,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         DuplicateReview(result, onDismiss = { duplicateResult = null }) { plan ->
             duplicateResult = null
             runOperation("Rechecking selected duplicates") {
-                val verified = DuplicateFinder(activity.contentResolver).verifiedCopies(plan)
+                val verified = vm.duplicateFinder.verifiedCopies(plan)
                 if (verified.isEmpty()) vm.notice("The selected copies changed or could not be read.")
                 else pendingAction = "duplicateTrash" to verified
             }
@@ -648,6 +722,13 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     }
     if(createAlbum) TextInputDialog("New virtual album","Album name","",onDismiss={ createAlbum=false }) { name -> val keys=selected; vm.mutate { val id=createAlbum(name); if(keys.isNotEmpty()) membership(id,keys,true) }; selected=emptySet(); createAlbum=false }
     renameAlbum?.let { album -> TextInputDialog("Rename album","Album name",album.name,onDismiss={ renameAlbum=null }) { name -> vm.mutate { renameAlbum(album.id,name) }; renameAlbum=null } }
+    if (chooseAlbumCover && activeAlbum != null) {
+        val members = remember(publicItems, activeAlbum.keys) { publicItems.filter { it.key in activeAlbum.keys } }
+        AlbumCoverPicker(activeAlbum, members, onDismiss = { chooseAlbumCover = false }) { key ->
+            vm.mutate { setAlbumCover(activeAlbum.id, key) }
+            chooseAlbumCover = false
+        }
+    }
     tagItem?.let { media -> TextInputDialog("Tags for ${media.name}","Comma-separated tags",state.tags[media.key].orEmpty(),allowEmpty=true,onDismiss={ tagItem=null }) { labels -> vm.mutate { tag(media.key,labels) }; tagItem=null } }
     if(showAlbumPicker) AlertDialog(onDismissRequest={ showAlbumPicker=false },title={ Text("Add to album") },text={ Column(Modifier.verticalScroll(rememberScrollState())) {
         Text("Virtual albums leave files in their original folders.",style=MaterialTheme.typography.bodySmall)
@@ -692,7 +773,8 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                             }
                             progress = "File ${index + 1} of ${items.size}"
                             try {
-                                app.vault.recoverToGallery(item.key)
+                                val saved = app.vault.recoverToGallery(item.key)
+                                vm.refreshItems(listOf(saved))
                                 recovered++
                                 vaultSelection.value -= item.key
                             } catch (e: CancellationException) {

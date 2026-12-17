@@ -14,6 +14,32 @@ import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.util.Date
 
+internal fun mediaSummary(media: Media): List<Pair<String, String>> = listOf(
+    "File" to media.name,
+    "Capture / added date" to if (media.date > 0) DateFormat.getDateTimeInstance().format(Date(media.date)) else "Unavailable",
+    "Dimensions" to if (media.width > 0 && media.height > 0) "${media.width} × ${media.height}" else "Unavailable",
+    "Size" to if (media.size > 0) sizeLabel(media.size) else "Unavailable",
+    (if (media.vault) "Storage" else "Folder") to
+        (if (media.vault) "Encrypted private vault" else media.folder.ifBlank { "Unavailable" })
+) + if (media.video && media.duration > 0) listOf("Duration" to durationLabel(media.duration)) else emptyList()
+
+@Composable
+internal fun MediaDetailsPanel(media: Media, modifier: Modifier = Modifier, onClose: () -> Unit) {
+    val fields = remember(media) { mediaSummary(media) }
+    Column(modifier.verticalScroll(rememberScrollState()).padding(20.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            Text("Media details", style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = onClose) { Text("Close details") }
+        }
+        fields.forEach { (label, value) ->
+            Spacer(Modifier.height(14.dp))
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Text(value, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
 @Composable fun DetailsDialog(media: Media,tags: String,onDismiss: ()->Unit,onTag: ()->Unit,onRestore: (()->Unit)? = null) {
     val context=LocalContext.current
     val exif by produceState<Map<String,String>>(emptyMap(),media.key) {

@@ -13,7 +13,7 @@ Lumina is a native Android gallery for browsing, organizing, and editing photos 
 | Minimum Android version | Android 15, API 35 |
 | Target and compile SDK | API 36, compile extension 19 |
 | Physical test device | Motorola Edge 60 Pro, API 37 |
-| Latest locally packaged APK | `output/Lumina-0.1.0-recovered-media.apk` |
+| Latest locally packaged APK | `output/Lumina-0.1.0-interface-enhancements.apk` |
 
 The app requires no account and requests no internet or network-state permission. The project follows the Personal Android Gallery PDI/SRS v1.0, supplied separately as `Moto_Edge_60_Pro_Gallery_PDI_SRS.pdf`. The [requirements map](docs/REQUIREMENTS.md) tracks implementation coverage and outstanding release checks.
 
@@ -23,10 +23,10 @@ Use the latest locally signed release APK in `output/` if the artifact is availa
 
 ```powershell
 adb devices
-adb install -r .\output\Lumina-0.1.0-recovered-media.apk
+adb install -r .\output\Lumina-0.1.0-interface-enhancements.apk
 ```
 
-The packaged APK has SHA-256 `af18d1ea15fe69a5de4071df79661890e5b7a1dd9aafcba19d1460899da449cf`. This build uses the local Android debug key to update the development installation. See [private release signing](#private-release-signing) before changing keys or reinstalling a copy that contains vault data.
+The packaged APK has SHA-256 `cb0dc59d934297784249545478619cf57120217503070e32fec98327817e3aab`. This build uses the local Android debug key to update the development installation. See [private release signing](#private-release-signing) before changing keys or reinstalling a copy that contains vault data.
 
 On first launch, choose full or selected photo and video access. With selected access, Lumina shows the items Android grants. Use **More → Media access** to review or change the permission, or use the folder icon in Photos to open a specific file through Android's document picker.
 
@@ -34,17 +34,17 @@ On first launch, choose full or selected photo and video access. With selected a
 
 | Area | How it works |
 | --- | --- |
-| Photos | Browse the MediaStore timeline by date. Use media and date filters, sort by date, name, or size, and pull to refresh. The grid adapts to the configured column count. |
+| Photos | Browse the timeline by date. Use media and date filters, sort by date, name, or size, and pull to refresh. **Grid density** switches among Compact, Comfortable, and Large thumbnails. |
 | Fast scroll | On a date-sorted grid with enough items to scroll, drag the right-edge handle to move through the timeline. Tap its arrows to jump between months. A label such as **Apr 2026** appears during navigation. |
 | Months and years | Pinch inward on the Photos grid or tap the calendar icon to view months and years with item counts. Expand a year or jump straight to it. Selecting a period from a name- or size-sorted grid switches Photos to newest-first. |
-| Albums | Favorites and Camera appear on the first row of the phone layout. Screenshots and Videos appear on the second. Below them are virtual albums and folders on recognized storage volumes. |
+| Albums | Favorites and Camera appear above the device folders. Open a virtual album’s options to choose a cover or pin the album in **Pinned albums**. |
 | Camera and Screenshots | Camera groups media in folders named `Camera`, including `DCIM/Camera`. Screenshots combines recognized screenshot folders, including `DCIM/Screenshots` and `Pictures/Screenshots`, and recognized screenshot filenames. Both open newest first, independently of the Photos filters. |
-| Search | Find media by filename, folder, album, tag, or date. Use **Sort & filter** to combine a date range, media type, folder name or path, and minimum or maximum file size in MB. Recent queries and suggestions appear in Search. |
+| Search | Find media by filename, folder, album, tag, or date. Use **Sort & filter** to combine a date range, media type, folder name or path, and file-size limits. Tap an active filter chip to clear it individually. |
 | Device storage | When Search is empty, the storage card displays internal storage usage. **Manage storage** shows total, used, and available space and opens Android storage settings. The numbers refresh after you return. |
 | Storage cleanup | From **Manage storage**, open **Large videos** for files of at least 100 MB, **Old screenshots** for screenshots at least 30 days old, or **Downloads** for media in Download folders. Clear the cleanup chip to return to regular Search. |
 | Duplicate finder | Choose **Find exact duplicates** under **Manage storage**. Review groups by filename, folder, and size. Pick one copy to keep per group and mark the groups to clean up. Lumina rechecks the marked copies before offering to move them to Android Trash. |
-| Viewing | Swipe between items, pinch or double-tap to zoom, and pan. Use the photo viewer’s three-dot menu to start a slideshow. Videos play when opened or swiped into view. The volume button sits beside the player settings gear, and mute carries across videos in the viewer. The video menu holds actions such as Trim, Share, and Trash, leaving room for the playback timeline. |
-| Organizing | Long-press a photo or video, then scroll down to select a range across date headers. The selection shows item count and total size. **Undo last range** keeps the starting item and any earlier selections. Tap a tile to adjust the selection manually. Virtual albums reference the existing shared files and can be used alongside favorites and tags. |
+| Viewing | Swipe between items, pinch or double-tap to zoom, and pan. Swipe up on a photo to see its date, dimensions, size, and folder. Wide windows show details beside the viewer. Drag the video seek bar to see a frame preview. Use the photo viewer’s three-dot menu to start a slideshow. |
+| Organizing | Long-press a photo or video, then scroll down to select a range across date headers. The bottom selection bar shows the count, size, Share, Add to album, Trash, and **Undo last range** when available. Tap a tile to adjust the selection manually. |
 | Editing | Drag the crop frame or its corners to move or resize the crop. Photos also support rotation, straightening, exposure and color controls, filters, markup, before/after preview, undo and redo, and adjustable JPEG quality and size. Videos support range preview and MP4 trim with progress and cancellation. |
 | File operations | Copy or move to a folder selected in Android. Use system trash to restore or permanently delete where Android allows it. |
 | Privacy and preferences | Long-press **Photos** in the bottom navigation from any tab to authenticate and open the private vault. Tap Photos to open the normal library. Back from the vault restores the originating tab. **More** contains the optional app lock, hidden folders, theme, photo grid, slideshow settings, thumbnail cache, and reduced animations. |
@@ -111,6 +111,7 @@ On macOS or Linux, run `./gradlew assembleDebug testQaUnitTest lintDebug`. The f
 | QA | `com.lumina.gallery.qa` | `app/build/outputs/apk/qa/app-qa.apk` |
 | QA instrumentation | `com.lumina.gallery.qa.test` | `app/build/outputs/apk/androidTest/qa/app-qa-androidTest.apk` |
 | Release | `com.lumina.gallery` | APK under `app/build/outputs/apk/release/` |
+| Benchmark | `com.lumina.gallery` | Profileable, release-derived APK under `app/build/outputs/apk/benchmark/` |
 
 ## Project structure and architecture
 
@@ -164,27 +165,41 @@ The manual vault tests require the phone owner to complete the Android authentic
 
 | Verification | Result |
 | --- | --- |
-| Latest recovery-folder build | Release, QA, and QA instrumentation APKs built successfully. The release was installed on the Moto Edge 60 Pro. |
+| Latest performance build | Release, benchmark, QA, and QA instrumentation APKs built successfully. The release was installed on the Moto Edge 60 Pro. |
 | JVM suite | 12 passed, covering verified copying, cancellation, and vault record authentication and integrity. |
-| Latest automated phone suite | 19 passed on the Moto Edge 60 Pro. Coverage includes exact duplicate matching, combined library filters, timeline jumps, scroll selection, Search storage and cleanup, video autoplay and mute, vault entry and cancellation, and publishing recovered photos and videos to one folder. |
+| Latest automated phone suite | 22 passed on the Moto Edge 60 Pro. Coverage includes indexed search, Trash, duplicate verification, scroll selection, custom album covers, pinning, swipe-up details, video seek previews, and vault recovery. The helper removed QA from both profiles. |
 | Authenticated vault checks | The vault shortcut check verified encrypted access and export, then returned to the originating tab and locked the vault. The Undo check restored a generated public photo without changing the encrypted copy. The recovery check verified that a photo and video were published in the Lumina gallery folders with their original bytes and the vault copies retained. |
 | Latest Android lint | 0 errors and 40 warnings. One bundled Compose detector is disabled due to a lint crash. |
 
-The [baseline test report](docs/TEST_REPORT.md) records the earlier build results and hash. The table above reflects the latest vault recovery update. See the [requirements map](docs/REQUIREMENTS.md) for coverage and limitations.
+The [baseline test report](docs/TEST_REPORT.md) records earlier build results and hashes. See the [requirements map](docs/REQUIREMENTS.md) for coverage and limitations.
 
-### Photos scrolling benchmark
+### Performance benchmarks
+
+Lumina queries known MediaStore changes by item and reuses unchanged date groups. It falls back to a full refresh when a notification cannot identify the affected files or when permissions or storage change. Cold startup presents recent media first. Trash loads when opened, and the substring index is prepared on entry to Search. Repeat duplicate scans reuse a bounded in-memory hash cache, while the final check before Trash reads the originals again. The Photos grid prioritizes visible tiles and defers new video thumbnails during flings. The viewer preloads a small preview of the next public photo and releases full image and video resources as pages are left.
+
+In individual Moto Edge 60 Pro captures, the first Photos grid appeared in 480 ms and Search showed results 98 ms after the final text change. In the isolated QA fixture, Android’s Trash approval reached the updated grid in 150 ms. At 90 Hz, 208 sampled video-fling frames had zero app deadline misses and a p95 app frame overrun of −10.68 ms. These captures were taken on the performance update and do not provide a matched before-and-after comparison.
 
 The earlier before-and-after Perfetto comparison used the same 13,451-item library on the Moto Edge 60 Pro. All sampled scroll and fling frames met their app deadlines in both builds. Android selected 90 Hz during the sampled swipes, and scrolling cadence varied across runs. The measurements apply to the scrolling update at the time of capture.
 
-Use a release or release-like build, open Photos with the same device and display settings for each run, and keep the phone unlocked. The [benchmark script](tools/benchmark_photos.py) records physical display mode, median scheduled frame interval, p95 frame overrun, and app deadline misses.
+Build the profileable variant with `.\build.ps1 -Tasks assembleBenchmark` using the same signing key as the installed app. The benchmark variant shares Lumina’s application ID so it can use the same library and settings. Install the ordinary release again after measuring. Keep the phone unlocked and use the same library and display settings for repeated runs.
 
 ```powershell
 python -m pip install perfetto
-python tools/benchmark_photos.py tmp/photos-run
-python tools/benchmark_photos.py tmp/photos-run --summarize
+python tools/benchmark_photos.py tmp/photos-run --scenario photos
+python tools/benchmark_photos.py tmp/video-run --scenario videos
+python tools/benchmark_photos.py tmp/startup-run --scenario startup
+python tools/benchmark_photos.py tmp/search-run --scenario search --query Camera
+python tools/benchmark_photos.py tmp/trash-run --scenario trash
+python tools/benchmark_photos.py tmp/video-run --summarize
 ```
 
-If ADB is outside PATH, pass `--adb` with the path to `adb.exe`. The summarizer can use a local Perfetto executable through `--trace-processor`.
+Photos and Videos report scheduler cadence, frame overrun, and app deadline misses. Startup reports the first Photos grid presentation and Android activity launch time. Search reports the interval from the last text change to the presented results. For Trash, use a disposable media item and confirm the move during recording. The timer starts when Android approves the request and ends when the updated grid is presented.
+
+Summarize each capture using its prefix and `--summarize`. If ADB is outside PATH, pass `--adb` with the path to `adb.exe`. The summarizer can use a local Perfetto executable through `--trace-processor`. On Windows, the QA suite can run the Trash scenario with generated media and remove QA afterward:
+
+```powershell
+python tools/benchmark_photos.py tmp/qa-trash --scenario trash --package com.lumina.gallery.qa --fixture
+```
 
 ## Private release signing
 
