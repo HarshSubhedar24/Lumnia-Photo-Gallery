@@ -108,15 +108,21 @@ private data class TimelineEntries(
 private data class ScrollSelection(val key: String, val anchorIndex: Int, val initialLastVisibleIndex: Int)
 
 @OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun rememberMediaGridState(): LazyGridState {
+    val prefetch = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 2) }
+    return rememberLazyGridState(prefetchStrategy = prefetch)
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun MediaGrid(
     items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean,
     columns: Int = 3, isHome: Boolean = false, onExtendSelection: ((List<String>) -> Unit)? = null,
     selectionVersion: Int = 0,
     jumpTo: PhotoPeriod? = null, onJumpHandled: () -> Unit = {}, onZoomOut: (() -> Unit)? = null,
+    gridState: LazyGridState = rememberMediaGridState(),
     onClick: (Media) -> Unit, onSelect: (Media) -> Unit
 ) {
-    val prefetch = remember { LazyGridPrefetchStrategy(nestedPrefetchItemCount = 2) }
-    val gridState = rememberLazyGridState(prefetchStrategy = prefetch)
     val timeline = remember(items, dated) { mutableStateOf<TimelineEntries?>(null) }
     LaunchedEffect(timeline) {
         if (dated) timeline.value = withContext(Dispatchers.Default) {
@@ -131,6 +137,8 @@ private data class ScrollSelection(val key: String, val anchorIndex: Int, val in
         }
     }
     val index = timeline.value
+    // An empty timeline during regrouping must not replace the grid's visible item anchor.
+    if (dated && index == null) return
     LaunchedEffect(jumpTo, index) {
         if (jumpTo != null && index != null) {
             val target = withContext(Dispatchers.Default) {

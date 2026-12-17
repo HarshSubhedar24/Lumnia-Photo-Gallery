@@ -299,6 +299,39 @@ class LuminaUiTest {
         ui.waitUntil(10_000) { ui.onAllNodesWithText(media[30].day).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithText(media[30].day).assertIsDisplayed()
     }
+    @Test fun galleryKeepsItsPositionWhenMediaIsRemovedAndTheGridReloads() {
+        val media = List(90) { index ->
+            val date = java.time.Instant.parse("2026-04-12T12:00:00Z").minusSeconds(86400L * (index / 30))
+            Media("reload-$index", Uri.EMPTY, "Reload item $index", "image/jpeg", date.toEpochMilli())
+        }
+        val results = androidx.compose.runtime.mutableStateOf<List<Media>?>(media)
+        lateinit var grid: androidx.compose.foundation.lazy.grid.LazyGridState
+        ui.activityRule.scenario.onActivity { activity ->
+            activity.setContent { LuminaTheme {
+                val state = rememberMediaGridState()
+                androidx.compose.runtime.SideEffect { grid = state }
+                results.value?.let {
+                    MediaGrid(it, emptySet(), emptySet(), dated = true, gridState = state, onClick = {}, onSelect = {})
+                }
+            } }
+        }
+        ui.waitUntil(10_000) { ui.runOnIdle { grid.layoutInfo.visibleItemsInfo.isNotEmpty() } }
+        ui.onRoot().performTouchInput {
+            swipe(Offset(width * .4f, height * .85f), Offset(width * .4f, height * .25f), durationMillis = 650)
+        }
+        val anchor = ui.runOnIdle {
+            assertTrue(grid.firstVisibleItemIndex > 3)
+            grid.layoutInfo.visibleItemsInfo.first { it.index == grid.firstVisibleItemIndex }.key
+        }
+        ui.runOnIdle { results.value = null }
+        ui.waitForIdle()
+        ui.runOnIdle { results.value = media.drop(3) }
+        ui.waitUntil(10_000) { ui.runOnIdle { grid.layoutInfo.totalItemsCount == media.size } }
+        ui.runOnIdle {
+            assertEquals(anchor, grid.layoutInfo.visibleItemsInfo.first { it.index == grid.firstVisibleItemIndex }.key)
+        }
+    }
+
     @Test fun longPressThenScrollSelectsPhotosAndVideosAcrossDateHeaders() {
         val media = List(90) { index ->
             val mime = if (index % 2 == 0) "image/jpeg" else "video/mp4"

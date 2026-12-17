@@ -49,9 +49,9 @@ import java.util.Locale
     }
 }
 
-@Composable fun AlbumsScreen(media: List<Media>, camera: List<Media>, screenshots: List<Media>, albums: List<Album>, favorites: Set<String>,onFolder: (String)->Unit,onAlbum: (Long)->Unit,onFavorites: ()->Unit,onCategory: (Kind)->Unit,onCamera: ()->Unit,onScreenshots: ()->Unit,onCreate: ()->Unit) {
+@Composable fun AlbumsScreen(media: List<Media>, camera: List<Media>, screenshots: List<Media>, albums: List<Album>, favorites: Set<String>,onFolder: (String)->Unit,onAlbum: (Long)->Unit,onFavorites: ()->Unit,onCategory: (Kind)->Unit,onCamera: ()->Unit,onScreenshots: ()->Unit,onCreate: ()->Unit, gridState: LazyGridState = rememberLazyGridState()) {
     val folders=remember(media) { media.groupBy { "${it.volume}:${it.folder}" }.toSortedMap() }
-    LazyVerticalGrid(GridCells.Adaptive(155.dp),contentPadding=PaddingValues(18.dp),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+    LazyVerticalGrid(GridCells.Adaptive(155.dp),state=gridState,contentPadding=PaddingValues(18.dp),horizontalArrangement=Arrangement.spacedBy(14.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
         item(span={ GridItemSpan(maxLineSpan) }) { Text("Made for your memories",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold,modifier=Modifier.padding(bottom=6.dp)) }
         item { AlbumCard("Favorites",media.filter { it.key in favorites },Icons.Rounded.Favorite,onFavorites) }
         item { AlbumCard("Camera", camera, Icons.Rounded.PhotoCamera, onCamera) }

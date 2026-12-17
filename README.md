@@ -154,13 +154,12 @@ The [version catalog](gradle/libs.versions.toml) pins the main dependencies. The
 .\test-device.ps1 -IncludeUi
 ```
 
-The helper installs the isolated **Lumina QA** app and its instrumentation APK. For UI tests, unlock the device and use a fresh QA install without existing media grants. The suite uses generated media and removes its fixtures. The host helper revokes the temporary selected-media permission when the suite exits. Run `.\test-device.ps1` without `-IncludeUi` for the device engine suite alone.
+The helper starts with a fresh install of **Lumina QA** and its test runner. Unlock the device for UI tests. The suite uses generated media and removes its fixtures. After testing, the helper uninstalls both QA packages from all Android profiles, including personal and work, even if a test fails. Run `.\test-device.ps1` without `-IncludeUi` for the device engine suite alone, or with `-CleanupOnly` to remove existing QA packages.
 
-The manual vault tests require the phone owner to complete the Android authentication prompts. Run them against the installed QA app and test APK. The Undo test uses a generated photo, moves it to Trash, restores it, and verifies that the encrypted copy stayed intact. After the runner exits, revoke the selected-media permission granted temporarily to the QA app.
+The manual vault tests require the phone owner to complete the Android authentication prompts. The Undo test uses a generated photo, moves it to Trash, restores it, and verifies that the encrypted copy stayed intact. Run the tests through the same helper so cleanup also runs after manual testing.
 
 ```powershell
-adb shell am instrument -w -e class com.lumina.gallery.VaultDeviceTest com.lumina.gallery.qa.test/androidx.test.runner.AndroidJUnitRunner
-adb shell pm revoke com.lumina.gallery.qa android.permission.READ_MEDIA_VISUAL_USER_SELECTED
+.\test-device.ps1 -TestClass com.lumina.gallery.VaultDeviceTest
 ```
 
 | Verification | Result |

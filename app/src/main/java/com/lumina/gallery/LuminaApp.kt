@@ -506,9 +506,16 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                     })
                 page=="Vault" && !vaultUnlocked -> EmptyState(Icons.Rounded.Lock,"Private vault",vaultError ?: "Encrypted on this device. Unlock with your fingerprint or device screen lock.","Unlock vault",::unlockVault)
                 !hasAccess && page!="Vault" -> OnboardingScreen(requestAccess)
-                page=="Albums" && folder==null && albumId==null && !onlyFavorites -> AlbumsScreen(publicItems,camera.orEmpty(),screenshots.orEmpty(),state.albums,state.favorites,
-                    onFolder={ folder=it },onAlbum={ albumId=it },onFavorites={ onlyFavorites=true },onCategory={ type -> navigate("Photos"); kind=type },onCamera={ navigate("Camera") },onScreenshots={ navigate("Screenshots") },onCreate={ createAlbum=true })
+                page=="Albums" && folder==null && albumId==null && !onlyFavorites -> {
+                    val albumGridState = rememberMediaGridState()
+                    if (publicCatalog != null) AlbumsScreen(publicItems,camera.orEmpty(),screenshots.orEmpty(),state.albums,state.favorites,
+                        onFolder={ folder=it },onAlbum={ albumId=it },onFavorites={ onlyFavorites=true },onCategory={ type -> navigate("Photos"); kind=type },onCamera={ navigate("Camera") },onScreenshots={ navigate("Screenshots") },onCreate={ createAlbum=true },
+                        gridState = albumGridState)
+                }
                 else -> Column(Modifier.fillMaxSize()) {
+                    // A media refresh can temporarily remove the grid while the new list is prepared.
+                    val gridState = key(folder, albumId, onlyFavorites, searchQuery, mediaKind, sortOrder,
+                        fromDate, toDate, folderQuery, minBytes, maxBytes, cleanup) { rememberMediaGridState() }
                     if(page=="Search") {
                         OutlinedTextField(query,{ query=it },Modifier.fillMaxWidth().padding(horizontal=18.dp,vertical=8.dp),singleLine=true,shape=androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
                             placeholder={ Text("Names, tags, albums, dates…") },leadingIcon={ Icon(Icons.Rounded.Search,null) },trailingIcon={ if(query.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear search") { query="" } })
@@ -574,6 +581,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                         if(state.loading || filtered == null) "Finding your memories" else if(page=="Trash") "Trash is empty" else if(page=="Vault") "A space just for you" else if(page=="Screenshots") "No screenshots available" else if(page=="Camera") "No camera photos or videos available" else "No memories here yet",
                         if(page=="Vault") vaultError ?: "Select media in Photos, then choose Add to vault." else if(query.isNotBlank()) "Try another name, tag, album, or date." else "Photos and videos will appear here when available.")
                     else PullToRefreshBox(isRefreshing=state.loading && page!="Vault",onRefresh={ if(page=="Vault") refreshVault() else vm.refresh() },modifier=Modifier.fillMaxSize()) { MediaGrid(visible,selected,state.favorites,isBuiltInAlbum || order in listOf(Order.NEWEST,Order.OLDEST),columns,
+                        gridState = gridState,
                         isHome=page=="Photos" && folder==null && albumId==null && !onlyFavorites,
                         selectionVersion = selectionVersion,
                         jumpTo = timelineJump.takeIf { page == "Photos" }, onJumpHandled = { timelineJump = null },
