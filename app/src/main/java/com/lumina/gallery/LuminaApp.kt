@@ -25,6 +25,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -496,7 +497,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val fullAccess=remember(permissionEpoch) { mediaPermissions.take(2).all { activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED } }
     val title=when { folder!=null -> folder!!.substringAfter(':').trimEnd('/').substringAfterLast('/'); activeAlbum!=null -> activeAlbum.name; onlyFavorites -> "Favorites"; else -> page }
 
-    Scaffold(snackbarHost={ SnackbarHost(snack) },bottomBar={
+    Scaffold(
+        modifier = Modifier.luminaCornerTint(),
+        containerColor = Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+        snackbarHost={ SnackbarHost(snack) },bottomBar={
         if (selected.isNotEmpty()) SelectionBar(
             count = selected.size,
             size = if (chosen.any { it.size <= 0 } || chosen.size < selected.size) "${sizeLabel(selectedBytes)} known size" else sizeLabel(selectedBytes),
@@ -517,7 +522,8 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             }
         }
     },topBar={
-        TopAppBar(title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+        TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             if(selected.isEmpty() && page=="Photos" && folder==null && !onlyFavorites) BrandMark(Modifier.size(34.dp))
             Text(if(title=="Photos") "Lumina" else title,
                 fontWeight = FontWeight.Bold, maxLines = 1)

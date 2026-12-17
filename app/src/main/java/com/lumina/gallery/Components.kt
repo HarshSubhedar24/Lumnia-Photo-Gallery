@@ -1,7 +1,6 @@
 package com.lumina.gallery
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -26,7 +25,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.preferredFrameRate
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,10 +46,6 @@ internal fun <T> prepareMedia(vararg inputs: Any?, prepare: suspend () -> T): T?
 
 @Composable fun ActionIcon(icon: ImageVector, label: String, enabled: Boolean = true, onClick: ()->Unit) {
     IconButton(onClick=onClick,enabled=enabled) { Icon(icon,label) }
-}
-@Composable fun BrandMark(modifier: Modifier = Modifier) {
-    val artwork = if (LocalLuminaDarkTheme.current) R.drawable.ic_lumina else R.drawable.ic_lumina_light
-    Image(painterResource(artwork), "Lumina logo", modifier.clip(RoundedCornerShape(18.dp)))
 }
 @Composable fun EmptyState(icon: ImageVector, title: String, message: String, action: String? = null, onAction: ()->Unit = {}) {
     Column(Modifier.fillMaxSize().padding(32.dp),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.Center) {
