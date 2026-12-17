@@ -29,6 +29,10 @@ class MainActivity : FragmentActivity() {
         setContent { LuminaTheme { LuminaApp(this) } }
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); acceptIntent(intent) }
+    override fun onResume() {
+        super.onResume()
+        window.preferLuminaRefreshRate(display)
+    }
     private fun acceptIntent(intent: Intent) { if(intent.action==Intent.ACTION_VIEW && intent.data?.scheme=="content") externalUri=intent.data }
     fun consumedExternal() { externalUri=null }
     fun protectScreen(secure: Boolean) {

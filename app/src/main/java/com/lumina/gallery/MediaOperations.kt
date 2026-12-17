@@ -46,6 +46,39 @@ data class PhotoEdit(
 )
 
 object MediaOperations {
+    private const val externalStorageDocuments = "com.android.externalstorage.documents"
+
+    internal fun albumFolderDocument(folderKey: String): Uri {
+        val volume = folderKey.substringBefore(':')
+        val root = if (volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) "primary" else volume
+        return DocumentsContract.buildDocumentUri(externalStorageDocuments, "$root:${folderKey.substringAfter(':').trimEnd('/')}")
+    }
+
+    internal fun validAlbumFolderName(name: String): Boolean =
+        name.isNotBlank() && !name.startsWith('.') && name.none { it.isISOControl() || it in "/\\:*?\"<>|" }
+
+    internal suspend fun renameAlbumFolder(context: Context, tree: Uri, folderKey: String, name: String): String =
+        withContext(Dispatchers.IO) {
+            require(validAlbumFolderName(name)) { "Enter a valid folder name." }
+            val expected = DocumentsContract.getDocumentId(albumFolderDocument(folderKey))
+            require(tree.authority == externalStorageDocuments && DocumentsContract.isTreeUri(tree)) {
+                "Select the album’s folder on this device."
+            }
+            val picked = DocumentsContract.getTreeDocumentId(tree)
+            require(expected.substringBefore(':').equals(picked.substringBefore(':'), ignoreCase = true) &&
+                expected.substringAfter(':') == picked.substringAfter(':').trimEnd('/')) {
+                "Select the original album folder to rename it."
+            }
+            val resolver = context.contentResolver
+            val document = DocumentsContract.buildDocumentUriUsingTree(tree, picked)
+            val supported = resolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)
+                ?.use { it.moveToFirst() && it.getLong(0) and DocumentsContract.Document.FLAG_SUPPORTS_RENAME.toLong() != 0L } == true
+            check(supported) { "Android does not allow this folder to be renamed." }
+            val renamed = DocumentsContract.renameDocument(resolver, document, name)
+                ?: error("Android could not rename this folder. Try a different name.")
+            DocumentsContract.getDocumentId(renamed).substringAfter(':').trimEnd('/').substringAfterLast('/')
+        }
+
     suspend fun copyVerified(input: () -> InputStream, output: () -> OutputStream, verify: () -> InputStream,
                              progress: (Long) -> Unit = {}): Long = withContext(Dispatchers.IO) {
         val digest=MessageDigest.getInstance("SHA-256"); var count=0L

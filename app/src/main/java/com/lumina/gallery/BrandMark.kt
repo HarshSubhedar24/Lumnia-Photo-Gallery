@@ -6,11 +6,9 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -21,11 +19,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 
 @Composable
-fun BrandMark(modifier: Modifier = Modifier) {
-    val dark = LocalLuminaDarkTheme.current
+fun BrandMark(modifier: Modifier = Modifier, accessibilityLabel: String = "Lumina logo") {
     val square = remember {
         PathParser().parsePathString("M35,28h38q7,0 7,7v38q0,7 -7,7h-38q-7,0 -7,-7v-38q0,-7 7,-7z").toPath()
     }
@@ -45,12 +41,10 @@ fun BrandMark(modifier: Modifier = Modifier) {
         label = "Outline rotation",
     )
 
-    Canvas(modifier.clip(RoundedCornerShape(18.dp)).semantics {
-        contentDescription = "Lumina logo"
+    Canvas(modifier.semantics {
+        contentDescription = accessibilityLabel
         role = Role.Image
     }) {
-        if (dark) drawRect(Color(0xFF171321))
-
         scale(size.width / 108f, size.height / 108f, pivot = Offset.Zero) {
             val pivot = Offset(54f, 54f)
             val rotation = angle.value

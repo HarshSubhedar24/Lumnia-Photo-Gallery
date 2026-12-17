@@ -33,6 +33,7 @@ fun EditorScreen(media: Media, onClose: () -> Unit, onSave: (PhotoEdit, Long, Lo
         previewEnd = end.toLong()
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        PreferLuminaDialogRefreshRate()
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().systemBarsPadding()) {
                 TopAppBar(title = { Text("Trim video") }, navigationIcon = {

@@ -111,6 +111,7 @@ internal fun PhotoEditor(media: Media, onClose: () -> Unit, onSave: (PhotoEdit) 
     val adjustmentValue = edit.adjustments[adjustment] ?: 0f
 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        PreferLuminaDialogRefreshRate()
         val colors = darkColorScheme(primary = editorBlue, onPrimary = Color.White, background = editorBackground,
             surface = editorPanel, onSurface = Color.White, onSurfaceVariant = editorMuted)
         MaterialTheme(colorScheme = colors) {

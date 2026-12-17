@@ -23,8 +23,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,9 +56,10 @@ internal fun <T> prepareMedia(vararg inputs: Any?, prepare: suspend () -> T): T?
     }
 }
 private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
+internal fun gridThumbnailKey(media: Media) = "grid:${media.uri}:${media.modified}:${media.generation}"
 
 @Composable fun MediaThumbnail(media: Media, modifier: Modifier = Modifier, selected: Boolean = false, favorite: Boolean = false,
-    loadMedia: Boolean = true, onClick: ()->Unit, onLongClick: ()->Unit = onClick) {
+    loadMedia: Boolean = true, onClick: (() -> Unit)? = null, onLongClick: (() -> Unit)? = onClick) {
     val context = LocalContext.current
     val request = remember(context, media.uri, media.video, media.vault, media.modified, media.generation) {
         ImageRequest.Builder(context).data(media.uri)
@@ -69,7 +68,7 @@ private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
                     // MediaStore content URIs identify clips by ID, with no filename extension.
                     decoderFactory { result, options, _ -> VideoFrameDecoder(result.source, options) }
                 }
-                if (!media.vault) memoryCacheKey("grid:${media.uri}:${media.modified}:${media.generation}")
+                if (!media.vault) memoryCacheKey(gridThumbnailKey(media))
             }
             .diskCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
             .memoryCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
@@ -79,7 +78,11 @@ private val thumbnailDispatcher = Dispatchers.IO.limitedParallelism(3)
             .build()
     }
     var preview by remember(request) { mutableStateOf<Boolean?>(null) }
-    Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer).combinedClickable(role=androidx.compose.ui.semantics.Role.Button,onClick=onClick,onLongClickLabel="Select item",onLongClick=onLongClick)) {
+    val interaction = if (onClick != null) Modifier.combinedClickable(
+        role = androidx.compose.ui.semantics.Role.Button, onClick = onClick,
+        onLongClickLabel = "Select item", onLongClick = onLongClick,
+    ) else Modifier
+    Box(modifier.clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.surfaceContainer).then(interaction)) {
         if (loadMedia || preview == true) AsyncImage(model = request, contentDescription = if (preview == true) media.name else null,
             contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
             onSuccess = { preview = true }, onError = { preview = false })
@@ -133,7 +136,7 @@ internal fun rememberMediaGridState(): LazyGridState {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable internal fun MediaGrid(
     items: List<Media>, selected: Set<String>, favorites: Set<String>, dated: Boolean,
-    columns: Int = 3, isHome: Boolean = false, onExtendSelection: ((List<String>) -> Unit)? = null,
+    columns: Int = 3, onExtendSelection: ((List<String>) -> Unit)? = null,
     selectionVersion: Int = 0,
     jumpTo: PhotoPeriod? = null, onJumpHandled: () -> Unit = {}, onZoomOut: (() -> Unit)? = null,
     gridState: LazyGridState = rememberMediaGridState(),
@@ -230,7 +233,7 @@ internal fun rememberMediaGridState(): LazyGridState {
             } while (event.changes.any { it.pressed })
         }
     }
-    val gridModifier = Modifier.fillMaxSize().then(zoomGesture).photosScrollFrameRate(isHome, gridState)
+    val gridModifier = Modifier.fillMaxSize().then(zoomGesture)
     Box(Modifier.fillMaxSize()) {
         LazyVerticalGrid(columns=GridCells.Fixed(columns),state=gridState,modifier=gridModifier,contentPadding=PaddingValues(start=12.dp,end=12.dp,bottom=24.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),verticalArrangement=Arrangement.spacedBy(3.dp)) {
             if (dated) {
@@ -247,19 +250,6 @@ internal fun rememberMediaGridState(): LazyGridState {
         }
         if (index != null) TimelineScrollHandle(gridState, index.months, index.keys.lastIndex) { scrollSelection = null }
     }
-}
-
-@Composable
-private fun Modifier.photosScrollFrameRate(isHome: Boolean, grid: LazyGridState): Modifier {
-    if (!isHome || !grid.isScrollInProgress) return this
-    val display = LocalView.current.display ?: return this
-    val active = display.mode
-    val rates = display.supportedModes.filter {
-        it.physicalWidth == active.physicalWidth && it.physicalHeight == active.physicalHeight
-    }
-    val preferred = rates.firstOrNull { kotlin.math.abs(it.refreshRate - 120f) < 1f }
-        ?: rates.firstOrNull { kotlin.math.abs(it.refreshRate - 90f) < 1f }
-    return preferredFrameRate(preferred?.refreshRate ?: 0f)
 }
 
 private fun LazyGridScope.mediaTiles(

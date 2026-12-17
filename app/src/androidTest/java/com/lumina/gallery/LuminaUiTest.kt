@@ -11,10 +11,14 @@ import android.graphics.Shader
 import android.net.Uri
 import android.provider.MediaStore.MediaColumns
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -49,6 +53,23 @@ class LuminaUiTest {
         ui.onNodeWithText("Appearance").performClick()
         ui.onNodeWithText("Dark").performClick()
         ui.onNodeWithText("Appearance").assertExists()
+    }
+    @Test fun photoLoaderStaysSmallInAFullSizeViewer() {
+        ui.mainClock.autoAdvance = false
+        try {
+            ui.activityRule.scenario.onActivity { activity ->
+                activity.setContent {
+                    Box(Modifier.fillMaxSize(), propagateMinConstraints = true) { PhotoLoadingIndicator() }
+                }
+            }
+            val loader = ui.onNodeWithContentDescription("Loading photo")
+            ui.mainClock.advanceTimeBy(64L)
+            loader.assertDoesNotExist()
+            ui.mainClock.advanceTimeBy(160L)
+            loader.assertIsDisplayed().assertWidthIsEqualTo(28.dp).assertHeightIsEqualTo(28.dp)
+        } finally {
+            ui.mainClock.autoAdvance = true
+        }
     }
     @Test fun photosLongPressAuthenticatesFromEveryTabWithoutNavigatingOnCancel() {
         val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
@@ -145,6 +166,14 @@ class LuminaUiTest {
         val cameraCard = ui.onNodeWithText("Camera")
         val videosCard = ui.onNodeWithText("Videos")
         assertTrue(cameraCard.fetchSemanticsNode().boundsInRoot.top < videosCard.fetchSemanticsNode().boundsInRoot.top)
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isNotEmpty() }
+        cameraCard.performTouchInput { longClick(position = Offset(center.x, height * .25f)) }
+        ui.onNodeWithText("Open album").assertIsDisplayed()
+        ui.onNodeWithText("Made for your memories").assertExists()
+        ui.onNodeWithContentDescription("Back").assertDoesNotExist()
+        assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        ui.waitUntil(5_000) { ui.onAllNodesWithText("Open album").fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithContentDescription("Clear album selection").performClick()
         cameraCard.performClick()
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isNotEmpty() }
         ui.onNodeWithContentDescription(cameraPhoto).assertIsDisplayed()
@@ -233,6 +262,60 @@ class LuminaUiTest {
             assertTrue(trashed.any { it.name == cameraPhoto })
         }
         ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription(cameraPhoto).fetchSemanticsNodes().isEmpty() }
+        ui.onNodeWithContentDescription("Back").performClick()
+
+        val folderName = "Back test ${UUID.randomUUID().toString().take(8)}"
+        val folderPhoto = "Lumina_folder_back_${UUID.randomUUID()}.jpg"
+        val originalFolderUri = publishDatedPhoto(folderPhoto, "Pictures/$folderName", System.currentTimeMillis())
+        val albumsGrid = ui.onNode(hasScrollToIndexAction())
+        val folderCard = ui.onNode(hasText(folderName) and hasClickAction())
+        ui.waitUntil(15_000) {
+            runCatching { albumsGrid.performScrollToNode(hasText(folderName)) }.isSuccess
+        }
+        val folderPosition = folderCard.fetchSemanticsNode().boundsInRoot.top
+        val selectedAlbums = hasText("Albums") and isSelected()
+        repeat(2) { attempt ->
+            folderCard.performClick()
+            ui.onNodeWithContentDescription("Back").assertIsDisplayed()
+            ui.onNodeWithContentDescription("Album options").assertDoesNotExist()
+            if (attempt == 0) ui.onNodeWithContentDescription("Back").performClick()
+            else assertTrue(instrumentation.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            ui.waitUntil(5_000) { ui.onAllNodes(selectedAlbums).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals(folderPosition, folderCard.fetchSemanticsNode().boundsInRoot.top, 1f)
+        }
+
+        val renamedFolder = "$folderName renamed"
+        folderCard.performTouchInput { longClick() }
+        ui.onNodeWithText("Rename album").performClick()
+        ui.onNodeWithText("Album name").performTextReplacement(renamedFolder)
+        ui.onNodeWithText("Choose folder").performClick()
+        try {
+            clickSystemConfirmation("Use this folder")
+            clickSystemConfirmation("Allow")
+            ui.waitUntil(20_000) {
+                runBlocking { MediaRepository(context).load().any { it.name == folderPhoto && it.folder == "Pictures/$renamedFolder/" } }
+            }
+            val renamedCard = ui.onNode(hasText(renamedFolder) and hasClickAction())
+            ui.waitUntil(15_000) {
+                runCatching { albumsGrid.performScrollToNode(hasText(renamedFolder)) }.isSuccess
+            }
+            renamedCard.performTouchInput { longClick() }
+            ui.onNodeWithText("Delete album").performClick()
+            ui.onNodeWithText("Move to Trash").performClick()
+            clickSystemConfirmation("Allow")
+            ui.waitUntil(15_000) { runBlocking { MediaRepository(context).load(true).any { it.name == folderPhoto } } }
+            ui.waitUntil(5_000) { ui.onAllNodes(selectedAlbums).fetchSemanticsNodes().isNotEmpty() }
+        } finally {
+            runBlocking {
+                val repository = MediaRepository(context)
+                val fixture = (repository.load() + repository.load(true)).firstOrNull { it.name == folderPhoto }
+                if (fixture != null && fixture.uri != originalFolderUri) {
+                    // Android can reindex the file under a different MediaStore URI after a folder rename.
+                    created.remove(originalFolderUri)
+                    created += fixture.uri
+                }
+            }
+        }
     }
 
     private fun clickSystemConfirmation(label: String) {

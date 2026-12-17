@@ -11,6 +11,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -26,7 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -35,6 +41,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
 private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+private val primaryTabs = listOf(
+    "Photos" to Icons.Rounded.PhotoLibrary,
+    "Albums" to Icons.Rounded.CollectionsBookmark,
+    "Search" to Icons.Rounded.Search,
+    "More" to Icons.Rounded.Tune,
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable fun LuminaApp(activity: MainActivity, vm: LibraryViewModel = viewModel()) {
@@ -43,9 +55,11 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val scope=rememberCoroutineScope()
     val snack=remember { SnackbarHostState() }
     var destination by rememberSaveable { mutableStateOf("Photos") }
+    var tabTravel by remember { mutableIntStateOf(0) }
     var showVault by rememberSaveable { mutableStateOf(false) }
     val page = if (showVault) "Vault" else destination
     val pageState = rememberSaveableStateHolder()
+    val albumGridState = rememberMediaGridState()
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
     var albumId by rememberSaveable { mutableStateOf<Long?>(null) }
     var onlyFavorites by rememberSaveable { mutableStateOf(false) }
@@ -78,7 +92,14 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     var showAlbumPicker by remember { mutableStateOf(false) }
     var createAlbum by remember { mutableStateOf(false) }
     var renameAlbum by remember { mutableStateOf<Album?>(null) }
-    var chooseAlbumCover by remember { mutableStateOf(false) }
+    var coverAlbumId by remember { mutableStateOf<Long?>(null) }
+    var deleteAlbumId by remember { mutableStateOf<Long?>(null) }
+    var renameDeviceAlbum by remember { mutableStateOf<AlbumTarget.Folder?>(null) }
+    var deleteDeviceAlbum by remember { mutableStateOf<AlbumTarget.Folder?>(null) }
+    var folderRenameKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var folderRenameName by rememberSaveable { mutableStateOf<String?>(null) }
+    var albumContext by remember { mutableStateOf<AlbumTarget?>(null) }
+    var showAlbumContextMenu by remember { mutableStateOf(false) }
     var showGridDensity by remember { mutableStateOf(false) }
     var tagItem by remember { mutableStateOf<Media?>(null) }
     var pendingAction by remember { mutableStateOf<Pair<String,List<Media>>?>(null) }
@@ -155,11 +176,44 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         pageState.removeState("Vault")
         showVault = false
     }
+    fun clearAlbumContext() {
+        albumContext = null
+        showAlbumContextMenu = false
+    }
+
     fun navigate(target: String) {
         if (destination != target) pageState.removeState(destination)
         destination=target; folder=null; albumId=null; onlyFavorites=false; selected=emptySet(); query=""
+        tabTravel = 0
         cleanupCategory=null; timelineJump=null; selectionBeforeRange=null
+        clearAlbumContext()
     }
+
+    fun selectTab(target: String) {
+        val from = primaryTabs.indexOfFirst { it.first == destination }
+        val to = primaryTabs.indexOfFirst { it.first == target }
+        navigate(target)
+        tabTravel = to.compareTo(from)
+    }
+
+    fun openAlbum(target: AlbumTarget) {
+        clearAlbumContext()
+        when (target) {
+            is AlbumTarget.Virtual -> albumId = target.id
+            is AlbumTarget.Folder -> folder = target.key
+            AlbumTarget.BuiltIn.FAVORITES -> onlyFavorites = true
+            AlbumTarget.BuiltIn.CAMERA -> navigate("Camera")
+            AlbumTarget.BuiltIn.SCREENSHOTS -> navigate("Screenshots")
+            AlbumTarget.BuiltIn.VIDEOS -> { navigate("Photos"); kind = Kind.VIDEO }
+        }
+    }
+
+    fun virtualAlbumActions(album: Album): List<Pair<String, () -> Unit>> = listOf(
+        "Rename album" to { renameAlbum = album },
+        "Choose album cover" to { coverAlbumId = album.id },
+        (if (album.pinned) "Unpin album" else "Pin album") to { vm.mutate { pinAlbum(album.id, !album.pinned) } },
+        "Delete album" to { deleteAlbumId = album.id },
+    )
 
     val permissionLauncher=rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { permissionEpoch++; vm.checkPermissions(force = true) }
     val requestAccess={ permissionLauncher.launch(mediaPermissions) }
@@ -243,6 +297,18 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 if(move && copied.isNotEmpty()) requestMediaChange("delete", copied, "moveDelete")
                 else vm.notice("${copied.size} verified copies saved")
             }
+        }
+    }
+    val renameFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val key = folderRenameKey
+        val name = folderRenameName
+        folderRenameKey = null
+        folderRenameName = null
+        if (tree != null && key != null && name != null) runOperation("Renaming album") {
+            val actualName = MediaOperations.renameAlbumFolder(activity, tree, key, name)
+            clearAlbumContext()
+            vm.refresh()
+            vm.notice("Album renamed to $actualName")
         }
     }
     suspend fun removeIncompleteExport(uri: Uri) = withContext(NonCancellable + Dispatchers.IO) {
@@ -484,8 +550,14 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             activity.consumedExternal()
         }
     }
-    BackHandler(viewer==null && editor==null && (selected.isNotEmpty() || folder!=null || albumId!=null || onlyFavorites || page !in listOf("Photos","Albums","Search","More"))) {
-        if(selected.isNotEmpty()) selected=emptySet() else if(showVault) leaveVault() else navigate(if(isBuiltInAlbum) "Albums" else "Photos")
+    val albumContextTarget = albumContext.takeIf { page == "Albums" && folder == null && albumId == null && !onlyFavorites }
+    val inAlbum = isBuiltInAlbum || folder != null || albumId != null || onlyFavorites
+    fun returnFromPage() {
+        if (showVault) leaveVault() else navigate(if (inAlbum) "Albums" else "Photos")
+    }
+    BackHandler(viewer==null && editor==null && (albumContextTarget != null || selected.isNotEmpty() || inAlbum || page !in listOf("Photos","Albums","Search","More"))) {
+        if (albumContextTarget != null) clearAlbumContext()
+        else if(selected.isNotEmpty()) selected=emptySet() else returnFromPage()
     }
     if(!activity.appUnlocked) {
         Surface(Modifier.fillMaxSize()) { Box { EmptyState(Icons.Rounded.Lock,"Your memories, protected","Authenticate with your device screen lock to open Lumina.","Unlock Lumina") {
@@ -496,6 +568,17 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     val hasAccess=remember(permissionEpoch) { mediaPermissions.any { activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED } }
     val fullAccess=remember(permissionEpoch) { mediaPermissions.take(2).all { activity.checkSelfPermission(it)==PackageManager.PERMISSION_GRANTED } }
     val title=when { folder!=null -> folder!!.substringAfter(':').trimEnd('/').substringAfterLast('/'); activeAlbum!=null -> activeAlbum.name; onlyFavorites -> "Favorites"; else -> page }
+    val tabProgress = remember(destination, tabTravel) { Animatable(if (tabTravel == 0) 1f else 0f) }
+    LaunchedEffect(tabProgress) {
+        if (tabProgress.value < 1f) tabProgress.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
+    }
+    val tabMoving by remember(tabProgress) { derivedStateOf { tabProgress.value < 1f } }
+    val layoutSign = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val tabMotion = if (tabMoving && page == destination) Modifier.graphicsLayer {
+        val remaining = 1f - tabProgress.value
+        alpha = 1f - 0.22f * remaining
+        translationX = 12.dp.toPx() * tabTravel * layoutSign * remaining
+    } else Modifier
 
     Scaffold(
         modifier = Modifier.luminaCornerTint(),
@@ -513,25 +596,49 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             } },
             onAction = { action(it, chosen) }
         ) else if(page in listOf("Photos","Albums","Search","More") && folder==null && albumId==null && !onlyFavorites) NavigationBar(containerColor=MaterialTheme.colorScheme.surface) {
-            listOf("Photos" to Icons.Rounded.PhotoLibrary,"Albums" to Icons.Rounded.CollectionsBookmark,"Search" to Icons.Rounded.Search,"More" to Icons.Rounded.Tune).forEach { (name,icon) ->
+            primaryTabs.forEach { (name,icon) ->
                 if (name == "Photos") {
-                    PhotosNavigationItem(selected = page == name, onClick = { navigate(name) }, onLongClick = ::unlockVault)
+                    PhotosNavigationItem(selected = page == name, onClick = { selectTab(name) }, onLongClick = ::unlockVault)
                 } else {
-                    NavigationBarItem(selected=page==name,onClick={ navigate(name) },icon={ Icon(icon,name) },label={ Text(name) })
+                    NavigationBarItem(selected=page==name,onClick={ selectTab(name) },icon={ Icon(icon,name) },label={ Text(name) })
                 }
             }
         }
     },topBar={
-        TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+        if (albumContextTarget != null) {
+            val virtualAlbum = (albumContextTarget as? AlbumTarget.Virtual)?.let { target -> state.albums.firstOrNull { it.id == target.id } }
+            val contextTitle = when (albumContextTarget) {
+                is AlbumTarget.Virtual -> virtualAlbum?.name ?: "Album"
+                is AlbumTarget.Folder -> albumContextTarget.title
+                is AlbumTarget.BuiltIn -> albumContextTarget.title
+            }
+            val hideFolder = (albumContextTarget as? AlbumTarget.Folder)?.let { target ->
+                publicItems.firstOrNull { "${it.volume}:${it.folder}" == target.key }
+            }
+            val contextActions = buildList<Pair<String, () -> Unit>> {
+                add("Open album" to { openAlbum(albumContextTarget) })
+                if (virtualAlbum != null) addAll(virtualAlbumActions(virtualAlbum))
+                else add("Refresh library" to { vm.refresh() })
+                if (albumContextTarget is AlbumTarget.Folder) {
+                    add("Rename album" to { renameDeviceAlbum = albumContextTarget })
+                    add("Delete album" to { deleteDeviceAlbum = albumContextTarget })
+                    if (hideFolder != null) add("Hide this folder" to { pendingAction = "hide" to listOf(hideFolder) })
+                }
+            }
+            TopAppBar(
+                title = { Text(contextTitle, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                navigationIcon = { ActionIcon(Icons.Rounded.Close, "Clear album selection", onClick = ::clearAlbumContext) },
+                actions = { AlbumOptionsMenu(showAlbumContextMenu, { showAlbumContextMenu = it }, contextActions) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+            )
+        } else TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
             if(selected.isEmpty() && page=="Photos" && folder==null && !onlyFavorites) BrandMark(Modifier.size(34.dp))
             Text(if(title=="Photos") "Lumina" else title,
                 fontWeight = FontWeight.Bold, maxLines = 1)
         } },navigationIcon={
             if(selected.isNotEmpty()) ActionIcon(Icons.Rounded.Close,"Clear selection") { selected=emptySet() }
-            else if(folder!=null || albumId!=null || onlyFavorites || isBuiltInAlbum || page in listOf("Trash","Vault")) ActionIcon(Icons.Rounded.ArrowBack,"Back") {
-                if (showVault) leaveVault() else navigate(if(isBuiltInAlbum) "Albums" else "Photos")
-            }
+            else if(inAlbum || page in listOf("Trash","Vault")) ActionIcon(Icons.Rounded.ArrowBack,"Back",onClick=::returnFromPage)
         },actions={
             if(selected.isNotEmpty()) {
                 ActionIcon(Icons.Rounded.SelectAll,"Select all") { selected=visible.map { it.key }.toSet(); selectionBeforeRange=null; selectionVersion++ }
@@ -540,16 +647,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 if(page=="Albums" && folder==null && albumId==null) ActionIcon(Icons.Rounded.Add,"Create album") { createAlbum=true }
                 if(activeAlbum!=null) {
                     var menu by remember { mutableStateOf(false) }
-                    ActionIcon(Icons.Rounded.MoreVert,"Album options") { menu=true }
-                    DropdownMenu(menu,{ menu=false }) {
-                        DropdownMenuItem(text={ Text("Rename album") },onClick={ menu=false; renameAlbum=activeAlbum })
-                        DropdownMenuItem(text={ Text("Choose album cover") }, onClick={ menu=false; chooseAlbumCover=true })
-                        DropdownMenuItem(text={ Text(if (activeAlbum.pinned) "Unpin album" else "Pin album") }, onClick={
-                            menu=false
-                            vm.mutate { pinAlbum(activeAlbum.id, !activeAlbum.pinned) }
-                        })
-                        DropdownMenuItem(text={ Text("Delete virtual album") },onClick={ menu=false; pendingAction="deleteAlbum" to emptyList() })
-                    }
+                    AlbumOptionsMenu(menu, { menu = it }, virtualAlbumActions(activeAlbum))
                 }
                 if(page in listOf("Photos","Search","Trash") || folder!=null || albumId!=null || onlyFavorites) {
                     if(page=="Photos") {
@@ -576,7 +674,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             }
         })
     }) { padding ->
-        pageState.SaveableStateProvider(page) { Box(Modifier.fillMaxSize().padding(padding)) {
+        pageState.SaveableStateProvider(page) { Box(Modifier.fillMaxSize().padding(padding).then(tabMotion)) {
             when {
                 page=="More" -> SettingsScreen(state,hasAccess,fullAccess,onRequestAccess=requestAccess,
                     canManageMedia=canManageMedia, onMediaManagement=openManagementSettings,
@@ -589,9 +687,10 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 page=="Vault" && !vaultUnlocked -> EmptyState(Icons.Rounded.Lock,"Private vault",vaultError ?: "Encrypted on this device. Unlock with your fingerprint or device screen lock.","Unlock vault",::unlockVault)
                 !hasAccess && page!="Vault" -> OnboardingScreen(requestAccess)
                 page=="Albums" && folder==null && albumId==null && !onlyFavorites -> {
-                    val albumGridState = rememberMediaGridState()
                     if (publicCatalog != null) AlbumsScreen(publicItems,camera.orEmpty(),screenshots.orEmpty(),state.albums,state.favorites,
-                        onFolder={ folder=it },onAlbum={ albumId=it },onFavorites={ onlyFavorites=true },onCategory={ type -> navigate("Photos"); kind=type },onCamera={ navigate("Camera") },onScreenshots={ navigate("Screenshots") },onCreate={ createAlbum=true },
+                        onOpen = ::openAlbum,
+                        onOptions = { albumContext = it; showAlbumContextMenu = true },
+                        onCreate = { createAlbum = true },
                         gridState = albumGridState)
                 }
                 else -> Column(Modifier.fillMaxSize()) {
@@ -661,7 +760,6 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                         gridState = gridState,
                         timelineCache = timelineCache,
                         onPresented = ::gridPresented,
-                        isHome=page=="Photos" && folder==null && albumId==null && !onlyFavorites,
                         selectionVersion = selectionVersion,
                         jumpTo = timelineJump.takeIf { page == "Photos" }, onJumpHandled = { timelineJump = null },
                         onZoomOut = if (page == "Photos" && selected.isEmpty()) {{ showTimeline = true }} else null,
@@ -728,12 +826,68 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
     }
     if(createAlbum) TextInputDialog("New virtual album","Album name","",onDismiss={ createAlbum=false }) { name -> val keys=selected; vm.mutate { val id=createAlbum(name); if(keys.isNotEmpty()) membership(id,keys,true) }; selected=emptySet(); createAlbum=false }
     renameAlbum?.let { album -> TextInputDialog("Rename album","Album name",album.name,onDismiss={ renameAlbum=null }) { name -> vm.mutate { renameAlbum(album.id,name) }; renameAlbum=null } }
-    if (chooseAlbumCover && activeAlbum != null) {
-        val members = remember(publicItems, activeAlbum.keys) { publicItems.filter { it.key in activeAlbum.keys } }
-        AlbumCoverPicker(activeAlbum, members, onDismiss = { chooseAlbumCover = false }) { key ->
-            vm.mutate { setAlbumCover(activeAlbum.id, key) }
-            chooseAlbumCover = false
+    renameDeviceAlbum?.let { album ->
+        var name by rememberSaveable(album.key) { mutableStateOf(album.title) }
+        val requestedName = name.trim()
+        AlertDialog(
+            onDismissRequest = { renameDeviceAlbum = null },
+            title = { Text("Rename album") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("This renames the device folder. Select the original folder in Android’s picker to continue.")
+                OutlinedTextField(name, { name = it }, label = { Text("Album name") }, singleLine = true)
+            } },
+            dismissButton = { TextButton(onClick = { renameDeviceAlbum = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(
+                enabled = requestedName != album.title && MediaOperations.validAlbumFolderName(requestedName),
+                onClick = {
+                    folderRenameKey = album.key
+                    folderRenameName = requestedName
+                    try {
+                        renameFolderLauncher.launch(MediaOperations.albumFolderDocument(album.key))
+                        renameDeviceAlbum = null
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        folderRenameKey = null
+                        folderRenameName = null
+                        renameDeviceAlbum = null
+                        vm.notice("Android’s folder picker is unavailable.")
+                    }
+                },
+            ) { Text("Choose folder") } },
+        )
+    }
+    deleteDeviceAlbum?.let { album ->
+        val items = remember(publicItems, album.key) { publicItems.filter { "${it.volume}:${it.folder}" == album.key } }
+        AlertDialog(
+            onDismissRequest = { deleteDeviceAlbum = null },
+            title = { Text("Delete album") },
+            text = { Text("Move ${items.size} photos and videos Lumina can access in ${album.title} to Trash? Other files in the device folder will remain.") },
+            dismissButton = { TextButton(onClick = { deleteDeviceAlbum = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(enabled = items.isNotEmpty(), onClick = {
+                deleteDeviceAlbum = null
+                clearAlbumContext()
+                systemRequest("trash", items)
+            }) { Text("Move to Trash") } },
+        )
+    }
+    state.albums.firstOrNull { it.id == coverAlbumId }?.let { album ->
+        val members = remember(publicItems, album.keys) { publicItems.filter { it.key in album.keys } }
+        AlbumCoverPicker(album, members, onDismiss = { coverAlbumId = null }) { key ->
+            vm.mutate { setAlbumCover(album.id, key) }
+            coverAlbumId = null
         }
+    }
+    state.albums.firstOrNull { it.id == deleteAlbumId }?.let { album ->
+        AlertDialog(
+            onDismissRequest = { deleteAlbumId = null },
+            title = { Text("Delete virtual album") },
+            text = { Text("Delete ${album.name}? Its photos and videos remain on your device.") },
+            dismissButton = { TextButton(onClick = { deleteAlbumId = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = {
+                deleteAlbumId = null
+                vm.mutate { deleteAlbum(album.id) }
+                if (albumId == album.id) navigate("Albums") else clearAlbumContext()
+            }) { Text("Delete album") } },
+        )
     }
     tagItem?.let { media -> TextInputDialog("Tags for ${media.name}","Comma-separated tags",state.tags[media.key].orEmpty(),allowEmpty=true,onDismiss={ tagItem=null }) { labels -> vm.mutate { tag(media.key,labels) }; tagItem=null } }
     if(showAlbumPicker) AlertDialog(onDismissRequest={ showAlbumPicker=false },title={ Text("Add to album") },text={ Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -753,7 +907,6 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
             "vault" -> "Import ${items.size} encrypted copies? Uninstalling Lumina, resetting your device lock, or losing its Keystore key can make unexported vault files irrecoverable. There is no cloud backup. Originals stay until you approve removal separately."
             "copy","move" -> "Choose a destination folder. Copies are verified with SHA-256. Duplicate names are renamed automatically unless Skip is selected. ${if(name=="move") "You’ll confirm removal of the originals after copying." else ""}"
             "hide" -> "Hide this folder from Lumina? This is a display preference and does not encrypt files. Other apps can still see them."
-            "deleteAlbum" -> "Delete this virtual album? Its photos and videos remain on your device."
             else -> "Continue?"
         }
         AlertDialog(onDismissRequest={ pendingAction=null },icon={ Icon(if(name=="vault") Icons.Rounded.Lock else Icons.Rounded.Info,null) },title={ Text(when(name) { "vault" -> "Protect your memories"; "copy" -> "Copy to folder"; "move" -> "Move to folder"; "delete","moveDelete" -> "Confirm permanent removal"; else -> "Confirm action" }) },text={ Column {
@@ -804,8 +957,7 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
                 }
                 "duplicateTrash" -> systemRequest("trash",items)
                 "copy","move" -> treeLauncher.launch(null)
-                "hide" -> { items.firstOrNull()?.let { vm.mutate { hide("${it.volume}:${it.folder}",true) } }; viewer=null }
-                "deleteAlbum" -> { activeAlbum?.let { vm.mutate { deleteAlbum(it.id) } }; navigate("Albums") }
+                "hide" -> { items.firstOrNull()?.let { vm.mutate { hide("${it.volume}:${it.folder}",true) } }; viewer=null; clearAlbumContext() }
                 "vault" -> activity.authenticate("Import encrypted copies into your vault",{
                     app.vault.unlock()
                     runOperation("Encrypting and verifying") {
@@ -820,7 +972,9 @@ private val mediaPermissions=arrayOf(Manifest.permission.READ_MEDIA_IMAGES,Manif
         }) { Text(when (name) { "delete" -> "Delete permanently"; "vaultRecover" -> "Recover"; else -> "Continue" }) } })
     }
     LaunchedEffect(busy,confirmedVaultImport) { if(busy==null && confirmedVaultImport.isNotEmpty()) { pendingAction="vaultRemove" to confirmedVaultImport; confirmedVaultImport=emptyList() } }
-    if(busy!=null) AlertDialog(onDismissRequest={},title={ Text(busy!!) },text={ Column { LinearProgressIndicator(Modifier.fillMaxWidth()); Spacer(Modifier.height(16.dp)); Text(progress.ifEmpty { "Working locally. Keep Lumina open." }) } },confirmButton={ TextButton(onClick={ operation?.cancel() }) { Text("Cancel") } })
+    busy?.let { operationTitle ->
+        AlertDialog(onDismissRequest={},title={ Text(operationTitle) },text={ Column { LinearProgressIndicator(Modifier.fillMaxWidth()); Spacer(Modifier.height(16.dp)); Text(progress.ifEmpty { "Working locally. Keep Lumina open." }) } },confirmButton={ TextButton(onClick={ operation?.cancel() }) { Text("Cancel") } })
+    }
 }
 
 @Composable private fun SelectionMenu(page: String, inAlbum: Boolean, selectedCount: Int, onAction: (String)->Unit) {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -60,6 +61,21 @@ internal fun SearchFilterChip(label: String, onClear: () -> Unit) {
         trailingIcon = { Icon(Icons.Rounded.Close, "Clear $label") },
         modifier = Modifier.widthIn(max = 240.dp)
     )
+}
+
+@Composable
+internal fun AlbumOptionsMenu(expanded: Boolean, onExpandedChange: (Boolean) -> Unit, actions: List<Pair<String, () -> Unit>>) {
+    Box {
+        ActionIcon(Icons.Rounded.MoreVert, "Album options") { onExpandedChange(true) }
+        DropdownMenu(expanded, onDismissRequest = { onExpandedChange(false) }) {
+            actions.forEach { (label, action) ->
+                DropdownMenuItem(text = { Text(label) }, onClick = {
+                    onExpandedChange(false)
+                    action()
+                })
+            }
+        }
+    }
 }
 
 @Composable

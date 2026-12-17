@@ -42,6 +42,7 @@ import coil.compose.SubcomposeAsyncImageContent
 import coil.compose.AsyncImage
 import coil.decode.VideoFrameDecoder
 import coil.imageLoader
+import coil.memory.MemoryCache
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.videoFrameMillis
@@ -85,6 +86,7 @@ import kotlinx.coroutines.launch
         }
     }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false,securePolicy=if(media.vault) androidx.compose.ui.window.SecureFlagPolicy.SecureOn else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
+        PreferLuminaDialogRefreshRate()
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
             val wide = maxWidth >= 600.dp
             val detailsWidth = (maxWidth * .36f).coerceAtMost(320.dp)
@@ -181,7 +183,10 @@ import kotlinx.coroutines.launch
                     properties = ModalBottomSheetProperties(
                         securePolicy = if (media.vault) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
                     )
-                ) { MediaDetailsPanel(media, Modifier.fillMaxWidth()) { peekDetails = false } }
+                ) {
+                    PreferLuminaDialogRefreshRate()
+                    MediaDetailsPanel(media, Modifier.fillMaxWidth()) { peekDetails = false }
+                }
             }
         }
     }
@@ -190,6 +195,18 @@ import kotlinx.coroutines.launch
     Column(horizontalAlignment=Alignment.CenterHorizontally) { ActionIcon(icon,label,onClick=onClick); Text(label,style=MaterialTheme.typography.labelSmall,color=Color.White) }
 }
 private fun viewerPreviewKey(media: Media) = "viewer-preview:${media.uri}:${media.modified}:${media.generation}"
+
+@Composable
+internal fun PhotoLoadingIndicator() {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(140L)
+        visible = true
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (visible) BrandMark(Modifier.size(28.dp), accessibilityLabel = "Loading photo")
+    }
+}
 
 @Composable private fun ZoomImage(media: Media, sharp: Boolean, onSwipeUp: () -> Unit, onTap: ()->Unit) {
     var scale by remember(media.key) { mutableFloatStateOf(1f) }; var offset by remember(media.key) { mutableStateOf(Offset.Zero) }
@@ -203,10 +220,15 @@ private fun viewerPreviewKey(media: Media) = "viewer-preview:${media.uri}:${medi
                 .diskCachePolicy(if (media.vault) CachePolicy.DISABLED else CachePolicy.ENABLED)
                 .memoryCachePolicy(if (media.vault || sharp) CachePolicy.DISABLED else CachePolicy.ENABLED)
                 .apply {
-                    if (!media.vault && sharp) placeholderMemoryCacheKey(viewerPreviewKey(media))
-                    if (!media.vault && !sharp) memoryCacheKey(viewerPreviewKey(media))
+                    if (!media.vault) {
+                        val previewKey = viewerPreviewKey(media)
+                        val cachedPreview = sharp && context.imageLoader.memoryCache?.get(MemoryCache.Key(previewKey)) != null
+                        placeholderMemoryCacheKey(if (cachedPreview) previewKey else gridThumbnailKey(media))
+                        if (!sharp) memoryCacheKey(previewKey)
+                    }
                 }.build()
         }
+        val imageTransform = Modifier.graphicsLayer { scaleX=scale; scaleY=scale; translationX=offset.x; translationY=offset.y }
         SubcomposeAsyncImage(model=request,
             contentDescription=media.name,contentScale=ContentScale.Fit,modifier=Modifier.fillMaxSize()
                 .pointerInput(media.key) { detectTapGestures(onTap={ onTap() },onDoubleTap={ scale=if(scale>1f) 1f else 3f; offset=Offset.Zero }) }
@@ -237,11 +259,12 @@ private fun viewerPreviewKey(media: Media) = "viewer-preview:${media.uri}:${medi
                             }
                         }
                     } while(event.changes.any { it.pressed })
-                } }.graphicsLayer { scaleX=scale; scaleY=scale; translationX=offset.x; translationY=offset.y },
+                } },
             loading={
-                if (painter.state.painter != null) SubcomposeAsyncImageContent()
-                else CircularProgressIndicator(Modifier.size(36.dp))
-            },error={ Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(40.dp)) {
+                if (painter.state.painter != null) SubcomposeAsyncImageContent(modifier = imageTransform)
+                else PhotoLoadingIndicator()
+            }, success = { SubcomposeAsyncImageContent(modifier = imageTransform) },
+            error={ Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(40.dp)) {
                 Icon(Icons.Rounded.BrokenImage,null,tint=Color.LightGray); Text("Preview unavailable",color=Color.White); Text("This format may require a device decoder. Swipe to continue.",color=Color.LightGray)
             } })
         if (sharp) RegionDetail(media,scale,offset,width,height,Modifier.fillMaxSize())
