@@ -552,6 +552,7 @@ private val primaryTabs = listOf(
     }
     val albumContextTarget = albumContext.takeIf { page == "Albums" && folder == null && albumId == null && !onlyFavorites }
     val inAlbum = isBuiltInAlbum || folder != null || albumId != null || onlyFavorites
+    val isPhotosHome = page == "Photos" && !inAlbum
     fun returnFromPage() {
         if (showVault) leaveVault() else navigate(if (inAlbum) "Albums" else "Photos")
     }
@@ -633,7 +634,7 @@ private val primaryTabs = listOf(
             )
         } else TopAppBar(colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
             title={ Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-            if(selected.isEmpty() && page=="Photos" && folder==null && !onlyFavorites) BrandMark(Modifier.size(34.dp))
+            if(selected.isEmpty() && isPhotosHome) BrandMark(Modifier.size(34.dp))
             Text(if(title=="Photos") "Lumina" else title,
                 fontWeight = FontWeight.Bold, maxLines = 1)
         } },navigationIcon={
@@ -649,23 +650,23 @@ private val primaryTabs = listOf(
                     var menu by remember { mutableStateOf(false) }
                     AlbumOptionsMenu(menu, { menu = it }, virtualAlbumActions(activeAlbum))
                 }
-                if(page in listOf("Photos","Search","Trash") || folder!=null || albumId!=null || onlyFavorites) {
-                    if(page=="Photos") {
-                        ActionIcon(Icons.Rounded.FolderOpen,"Open a media file") { openFile.launch(arrayOf("image/*","video/*","image/svg+xml","image/x-adobe-dng")) }
-                        ActionIcon(Icons.Rounded.DateRange, "Months and years") { showTimeline = true }
-                        Box {
-                            ActionIcon(Icons.Rounded.GridView, "Grid density") { showGridDensity = true }
-                            DropdownMenu(showGridDensity, { showGridDensity = false }) {
-                                listOf("Compact" to 5, "Comfortable" to 3, "Large" to 2).forEach { (label, count) ->
-                                    DropdownMenuItem(
-                                        text = { Text(label) },
-                                        leadingIcon = { RadioButton(selected = columns == count, onClick = null) },
-                                        onClick = { setGridColumns(count); showGridDensity = false }
-                                    )
-                                }
+                if(page=="Photos") {
+                    ActionIcon(Icons.Rounded.FolderOpen,"Open a media file") { openFile.launch(arrayOf("image/*","video/*","image/svg+xml","image/x-adobe-dng")) }
+                    ActionIcon(Icons.Rounded.DateRange, "Months and years") { showTimeline = true }
+                    Box {
+                        ActionIcon(Icons.Rounded.GridView, "Grid density") { showGridDensity = true }
+                        DropdownMenu(showGridDensity, { showGridDensity = false }) {
+                            listOf("Compact" to 5, "Comfortable" to 3, "Large" to 2).forEach { (label, count) ->
+                                DropdownMenuItem(
+                                    text = { Text(label) },
+                                    leadingIcon = { RadioButton(selected = columns == count, onClick = null) },
+                                    onClick = { setGridColumns(count); showGridDensity = false }
+                                )
                             }
                         }
                     }
+                }
+                if (!isPhotosHome && (page in listOf("Photos", "Search", "Trash") || (inAlbum && !isBuiltInAlbum))) {
                     ActionIcon(Icons.Rounded.Sort,"Sort and filter") { showFilter=true }
                     ActionIcon(Icons.Rounded.Refresh,"Refresh library") { vm.refresh() }
                 }
@@ -737,7 +738,7 @@ private val primaryTabs = listOf(
                             (recentSearches+listOf("Camera","Screenshots","Download")).distinct().take(8).forEach { suggestion -> SuggestionChip(onClick={ query=suggestion },label={ Text(suggestion) }) }
                             if(recentSearches.isNotEmpty()) TextButton(onClick={ recentSearches=emptyList(); app.preferences.edit().remove("recent_searches").apply() }) { Text("Clear recent") }
                         }
-                    } else if(page=="Photos" && folder==null && !onlyFavorites && albumId==null) {
+                    } else if(isPhotosHome) {
                         Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=10.dp),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.Bottom) {
                             Column { Text("Your moments.",style=MaterialTheme.typography.headlineLarge,fontWeight=FontWeight.SemiBold); Text("${publicItems.size} memories, always yours",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant) }
                             Text("ON DEVICE",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary,modifier=Modifier.padding(bottom=4.dp))

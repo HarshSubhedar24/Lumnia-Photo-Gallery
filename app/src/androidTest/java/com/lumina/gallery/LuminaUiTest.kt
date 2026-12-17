@@ -132,7 +132,8 @@ class LuminaUiTest {
         checkSearchStorage()
         ui.onNodeWithText("Albums").performClick(); ui.onNodeWithText("Favorites").assertExists(); screenshot("albums")
         ui.onNodeWithText("Photos").performClick()
-        ui.onNodeWithContentDescription("Refresh library").performClick()
+        ui.onNodeWithContentDescription("Sort and filter").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Refresh library").assertDoesNotExist()
         ui.waitUntil(15_000) { ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).fetchSemanticsNodes().isNotEmpty() }
         ui.onAllNodes(hasContentDescription("Lumina_scene_",substring=true)).onFirst().performClick()
         ui.onNodeWithContentDescription("Start slideshow").assertDoesNotExist()
@@ -623,6 +624,8 @@ class LuminaUiTest {
 
     private fun checkSearchStorage() {
         ui.onNodeWithText("Search").performClick()
+        ui.onNodeWithContentDescription("Sort and filter").assertIsDisplayed()
+        ui.onNodeWithContentDescription("Refresh library").assertIsDisplayed().performClick()
         val usage = ui.onNode(hasText(" used", substring = true) and hasText(" of ", substring = true))
         ui.waitUntil(10_000) { ui.onAllNodes(hasText(" used", substring = true)).fetchSemanticsNodes().isNotEmpty() }
         usage.assertIsDisplayed()
